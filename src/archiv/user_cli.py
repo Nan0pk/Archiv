@@ -43,7 +43,7 @@ from archiv.ingestion import (
 from archiv.ingestion.formats import UnsupportedFormatError, suffix_for
 from archiv.ingestion.ledger import now_iso, record_processing
 from archiv.ingestion.summary import IngestionCounts, write_summary
-from archiv.ingestion.visual_ocr import run_visual_ocr
+from archiv.ingestion.visual_ocr import VisualOcrError, pdf_pages_without_text, run_visual_ocr
 from archiv.model_adapter import ModelConfig, load_model_config
 from archiv.search import rebuild_search_index, search_documents, update_search_index
 from archiv.search.index import search_index_path
@@ -94,8 +94,6 @@ class AddProblem:
 
 
 _ERROR_NAME_PREFIX = re.compile(r"^(?:[A-Za-z_.]*(?:Error|Exception): )+")
-# What each optional processing step does, in words for someone who has never seen its name.
-_PROCESSOR_WORDS = {"archiv.visual-ocr": "text in pictures and scanned pages was not read"}
 
 
 def _error_reason(error: Exception) -> str:
@@ -110,28 +108,75 @@ def _unsupported_reason(path: Path) -> str:
     return f"Archiv does not read {suffix} files" if suffix else "the file has no extension"
 
 
-def _skip_detail(item: ProcessingEvidence) -> str | None:
-    if item.error:
-        return item.error
-    if item.output_path is None:
-        return None
+def _json_object(path: str | None) -> dict[str, object]:
+    if path is None:
+        return {}
     try:
-        manifest = json.loads(Path(item.output_path).read_text(encoding="utf-8"))
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return {}
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _normalized_document(result: IngestionResult) -> NormalizedDocument | None:
+    for item in result.processing:
+        if item.output_kind in {"normalized-document", "derived-existing"} and item.output_path:
+            try:
+                text = Path(item.output_path).read_text(encoding="utf-8")
+                return NormalizedDocument.model_validate_json(text)
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def _lost_text(item: ProcessingEvidence, result: IngestionResult) -> str | None:
+    """Plain words for searchable text a skipped step left out, or None when it lost none.
+
+    "Skipped" covers very different things: reading pictures not needed because every PDF
+    page has text, a duplicate reusing results already made, a preview image not drawn. Only
+    a skip that leaves text unsearchable makes a file "only partly searchable".
+    """
+
+    if item.status != "skipped":
         return None
-    reason = cast(dict[str, object], manifest).get("reason") if isinstance(manifest, dict) else None
-    return reason if isinstance(reason, str) and reason else None
+    if item.processor == "archiv.visual-ocr":
+        manifest = _json_object(item.output_path)
+        reason = manifest.get("reason")
+        detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+        if manifest.get("source_kind") == "pdf":
+            pages = manifest.get("pages_requiring_ocr")
+            if not isinstance(pages, list):
+                # Picture reading stopped before it looked at the pages (Tesseract missing,
+                # turned off, file too large), so look now, the same way it would have.
+                document = _normalized_document(result)
+                try:
+                    _count, pages = pdf_pages_without_text(document) if document else (0, None)
+                except VisualOcrError:
+                    pages = None
+                if pages is None:
+                    return f"pages without a text layer may not have been read{detail}"
+            if not pages:
+                return None
+            return (
+                f"{len(cast(list[object], pages))} page(s) with no text layer were not read{detail}"
+            )
+        if isinstance(reason, str) and reason.startswith("visual OCR is not applicable"):
+            return None
+        return f"text in the picture was not read{detail}"
+    if item.processor == "archiv.transcription":
+        reason = _json_object(item.output_path).get("reason")
+        detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+        return f"the speech in the recording was not transcribed{detail}"
+    if item.processor == "archiv.archive-extract":
+        return "the files inside were not read" + (f" ({item.error})" if item.error else "")
+    # A duplicate reusing earlier results, or a preview image not drawn: no text is lost.
+    return None
 
 
 def _partial_reason(result: IngestionResult) -> str:
-    parts: list[str] = []
-    for item in result.processing:
-        if item.status != "skipped":
-            continue
-        what = _PROCESSOR_WORDS.get(item.processor, f"{item.processor} was skipped")
-        detail = _skip_detail(item)
-        parts.append(f"{what} ({detail})" if detail else what)
-    return "; ".join(parts)
+    """Why an added file is only partly searchable, or "" when nothing searchable was lost."""
+
+    return "; ".join(lost for item in result.processing if (lost := _lost_text(item, result)))
 
 
 def _prepare_candidate_task(
@@ -175,11 +220,10 @@ def _add_sources(
             try:
                 result = ingest_file(active, home=home, rebuild_derived=rebuild_derived)
                 results.append(result)
-                processor_skipped = any(item.status == "skipped" for item in result.processing)
-                skipped += processor_skipped
-                degraded += processor_skipped
-                if processor_skipped:
-                    problems.append(AddProblem(active, "partial", _partial_reason(result)))
+                skipped += any(item.status == "skipped" for item in result.processing)
+                if lost := _partial_reason(result):
+                    degraded += 1
+                    problems.append(AddProblem(active, "partial", lost))
             except UnsupportedFormatError as error:
                 rejected += 1
                 problems.append(AddProblem(active, "unsupported", _error_reason(error)))
@@ -283,13 +327,10 @@ def _add_sources(
                             rebuild_derived=rebuild_derived,
                         )
                         ordered_results.append((candidate_order[cand], result))
-                        processor_skipped = any(
-                            item.status == "skipped" for item in result.processing
-                        )
-                        skipped += processor_skipped
-                        degraded += processor_skipped
-                        if processor_skipped:
-                            problems.append(AddProblem(cand, "partial", _partial_reason(result)))
+                        skipped += any(item.status == "skipped" for item in result.processing)
+                        if lost := _partial_reason(result):
+                            degraded += 1
+                            problems.append(AddProblem(cand, "partial", lost))
                     except UnsupportedFormatError as error:
                         rejected += 1
                         problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
@@ -510,12 +551,12 @@ def _status_payload(home: Path | None) -> dict[str, object]:
                         (SELECT COUNT(*) FROM ingestions WHERE status = 'failed')
                             + (SELECT COUNT(*) FROM ingestion_failures)
                             AS failed_ingestions,
-                        -- "degraded" means this file's own extraction left something out,
-                        -- not that its format family is merely capable of that in general
-                        -- (see add's identical processor_skipped criterion). That makes
-                        -- this subquery identical to skipped_objects below by construction
-                        -- -- both now mean "at least one processing step was skipped" --
-                        -- kept as two field names for API compatibility, not two concepts.
+                        -- "degraded" here still means "at least one processing step was
+                        -- skipped", identical to skipped_objects below. `add` now counts only
+                        -- files whose skipped step left text unsearchable (_lost_text); this
+                        -- count does not, because that needs each file's manifest and text.
+                        -- See "status counts a file as partly searchable when nothing was
+                        -- lost" in docs/known-issues.md.
                         (SELECT COUNT(DISTINCT object_sha256) FROM processing_runs
                             WHERE status = 'skipped') AS degraded_objects,
                         (SELECT COUNT(DISTINCT object_sha256) FROM processing_runs

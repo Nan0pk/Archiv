@@ -333,7 +333,9 @@ def search_command(
 
 
 # `archiv --help` groups commands the way the README does, everyday use first. Every visible
-# top-level command must be listed once; tests/test_cli_help.py fails otherwise.
+# top-level command must be listed once, or
+# tests/test_first_run_messages.py::test_every_command_is_in_a_help_panel_with_everyday_use_first
+# fails.
 HELP_PANELS: dict[str, tuple[str, ...]] = {
     "Everyday use": ("setup", "add", "find", "ask", "source", "report", "status", "ui"),
     "Keeping and moving your data": ("backup", "export", "restore", "sample-vault"),

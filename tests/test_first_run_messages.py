@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -43,8 +44,75 @@ def test_add_names_each_problem_file_and_says_why(tmp_path: Path) -> None:
     assert lines[unsupported + 1] == "  drawing.xyz: Archiv does not read .xyz files"
     partial = lines.index("Added, but only partly searchable:")
     assert lines[partial + 1] == (
-        "  photo.png: text in pictures and scanned pages was not read (OCR disabled by ARCHIV_OCR)"
+        "  photo.png: text in the picture was not read (OCR disabled by ARCHIV_OCR)"
     )
+
+
+def test_only_files_that_lost_text_are_called_partly_searchable(tmp_path: Path) -> None:
+    # Picture reading is off in tests. A PDF with text on every page lost nothing; a PDF
+    # page with no text layer was not read.
+    from format_matrix_support import build_blank_pdf, build_pdf
+
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "typed.pdf").write_bytes(build_pdf())
+    (folder / "scanned.pdf").write_bytes(build_blank_pdf())
+
+    result = CliRunner().invoke(app, ["add", str(folder), "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 0, result.output
+    assert "Partially searchable (degraded): 1" in result.output
+    assert (
+        "  scanned.pdf: 1 page(s) with no text layer were not read (OCR disabled by ARCHIV_OCR)"
+        in result.output
+    )
+    assert "typed.pdf" not in result.output
+
+
+def test_with_tesseract_installed_a_text_pdf_and_its_copy_are_not_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The supported Fedora setup installs Tesseract. Picture reading then records that every
+    # page already has text, and the copy reuses the first file's results: neither lost text.
+    from format_matrix_support import build_pdf
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tesseract = bin_dir / "tesseract"
+    tesseract.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv: print('tesseract 5.5.0-test')\n"
+        "elif '--list-langs' in sys.argv: print('List of available languages (1):\\neng')\n",
+        encoding="utf-8",
+    )
+    tesseract.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ARCHIV_OCR", "auto")
+    monkeypatch.setenv("ARCHIV_OCR_SANDBOX", "off")
+    monkeypatch.setenv("ARCHIV_OCR_LANGUAGES", "eng")
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "Annual report.pdf").write_bytes(build_pdf())
+    (folder / "Annual report copy.pdf").write_bytes(build_pdf())
+
+    result = CliRunner().invoke(
+        app, ["add", str(folder), "--home", str(tmp_path / "library"), "--json"]
+    )
+
+    payload = json.loads(result.output)
+    assert payload["duplicates"] == 1
+    assert payload["problems"] == []
+    assert payload["ingestion_summary"]["degraded"] == 0
+    manifests = [
+        item["output_path"]
+        for added in payload["added"]
+        for item in added["processing"]
+        if item["processor"] == "archiv.visual-ocr"
+    ]
+    assert manifests, "picture reading never ran, so this did not test the Tesseract case"
+    reasons = {json.loads(Path(path).read_text(encoding="utf-8"))["reason"] for path in manifests}
+    assert reasons == {"native text is available for every PDF page"}
 
 
 def test_add_lists_problem_files_in_json(tmp_path: Path) -> None:
