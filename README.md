@@ -102,6 +102,8 @@ Sample vault: ~/Archiv-Sample
 $ archiv add ~/Archiv-Sample
 Added: 3 file(s) (3 new, 0 duplicate)
 Rejected unsupported: 1
+Not added, because Archiv does not read this kind of file:
+  sample-vault-manifest.json: Archiv does not read .json files
 Indexed: 3 document(s), 9 passage(s)
 Archiv home: ~/.local/share/archiv
 
@@ -131,7 +133,7 @@ Ingestions: 3 succeeded, 0 duplicate, 0 failed, 0 partially searchable
 Search index: 3 document(s), 9 passage(s)
 Reports: 0 succeeded, 0 other
 Ask runs: 0 succeeded, 0 other
-Model: disabled
+Model: none chosen; search works without one, and `archiv setup` chooses one
 ```
 
 `archiv ask` and `archiv report` need a model on your own machine; see [Quick start](#quick-start).

@@ -1,0 +1,234 @@
+"""What a new user is told: problem files named, plain model wording, grouped help."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from archiv import setup_cli
+from archiv.cli import HELP_PANELS, app
+from archiv.user_cli import _model_words  # pyright: ignore[reportPrivateUsage]
+
+DAMAGED_PDF = b"%PDF-1.7\nnot really a pdf"
+
+
+def _folder_with_problems(root: Path) -> Path:
+    folder = root / "Documents"
+    (folder / "Contracts").mkdir(parents=True)
+    (folder / "notes.txt").write_text("Call the insurer before March.\n", encoding="utf-8")
+    (folder / "Contracts" / "broken.pdf").write_bytes(DAMAGED_PDF)
+    (folder / "drawing.xyz").write_bytes(b"not a format Archiv reads")
+    return folder
+
+
+def test_add_names_each_problem_file_and_says_why(tmp_path: Path) -> None:
+    folder = _folder_with_problems(tmp_path)
+    (folder / "photo.png").write_bytes(_tiny_png())
+
+    result = CliRunner().invoke(app, ["add", str(folder), "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    unreadable = lines.index("Not added, because the file could not be read:")
+    assert lines[unreadable + 1].startswith("  Contracts/broken.pdf: ")
+    assert "Error:" not in lines[unreadable + 1]
+    unsupported = lines.index("Not added, because Archiv does not read this kind of file:")
+    assert lines[unsupported + 1] == "  drawing.xyz: Archiv does not read .xyz files"
+    partial = lines.index("Added, but only partly searchable:")
+    assert lines[partial + 1] == (
+        "  photo.png: text in pictures and scanned pages was not read (OCR disabled by ARCHIV_OCR)"
+    )
+
+
+def test_add_lists_problem_files_in_json(tmp_path: Path) -> None:
+    folder = _folder_with_problems(tmp_path)
+
+    result = CliRunner().invoke(
+        app, ["add", str(folder), "--home", str(tmp_path / "library"), "--json"]
+    )
+
+    problems = json.loads(result.output)["problems"]
+    assert {(Path(item["path"]).name, item["kind"]) for item in problems} == {
+        ("broken.pdf", "unreadable"),
+        ("drawing.xyz", "unsupported"),
+    }
+
+
+def test_many_unsupported_files_are_summarised_by_kind(tmp_path: Path) -> None:
+    folder = tmp_path / "Photos"
+    folder.mkdir()
+    (folder / "keep.txt").write_text("A note.\n", encoding="utf-8")
+    for number in range(13):
+        (folder / f"IMG_{number:04d}.heic").write_bytes(b"x")
+    for number in range(2):
+        (folder / f"clip{number}.mov").write_bytes(b"x")
+
+    result = CliRunner().invoke(app, ["add", str(folder), "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 0, result.output
+    listed = [line for line in result.output.splitlines() if line.startswith("  ")]
+    assert len(listed) == 11
+    assert listed[-1] == "  …and 5 more (3 .heic, 2 .mov). `--json` lists every one."
+
+
+def test_a_folder_with_nothing_readable_still_names_the_files(tmp_path: Path) -> None:
+    folder = tmp_path / "Nothing"
+    folder.mkdir()
+    (folder / "broken.pdf").write_bytes(DAMAGED_PDF)
+
+    result = CliRunner().invoke(app, ["add", str(folder), "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 1
+    assert "  broken.pdf: " in result.stderr
+
+
+def test_library_warnings_are_not_printed_to_the_terminal(tmp_path: Path) -> None:
+    # pypdf logs "EOF marker not found" for this file. Without a handler Python prints it,
+    # bare, before Archiv's own output. Run through the real entry point, as a user would.
+    folder = _folder_with_problems(tmp_path)
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from archiv.cli import main; sys.argv = ['archiv', *sys.argv[1:]]; main()",
+            "add",
+            str(folder),
+            "--home",
+            str(tmp_path / "library"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "EOF marker" not in completed.stderr + completed.stdout
+    assert "  Contracts/broken.pdf: " in completed.stdout
+
+
+@pytest.mark.parametrize(
+    ("model", "words"),
+    [
+        ({"adapter": "disabled"}, "none chosen; search works without one"),
+        (
+            {
+                "adapter": "openai-compatible-loopback",
+                "model": "llama3.2:3b",
+                "endpoint": "http://127.0.0.1:11434",
+            },
+            "llama3.2:3b on this computer (http://127.0.0.1:11434)",
+        ),
+        (
+            {
+                "adapter": "remote-evaluation",
+                "model": "a-hosted-model",
+                "endpoint": "https://api.example.com",
+            },
+            "a-hosted-model off this computer, at https://api.example.com",
+        ),
+    ],
+)
+def test_status_names_the_model_in_plain_words(model: dict[str, object], words: str) -> None:
+    assert _model_words(model).startswith(words)
+
+
+def test_status_never_shows_the_adapter_name(tmp_path: Path) -> None:
+    home = tmp_path / "library"
+    CliRunner().invoke(
+        app,
+        [
+            "model",
+            "configure",
+            "--endpoint",
+            "http://127.0.0.1:11434",
+            "--model",
+            "llama3.2:3b",
+            "--home",
+            str(home),
+        ],
+    )
+
+    result = CliRunner().invoke(app, ["status", "--home", str(home)])
+
+    assert "Model: llama3.2:3b on this computer (http://127.0.0.1:11434)" in result.output
+    assert "openai-compatible-loopback" not in result.output
+
+
+def test_setup_run_again_says_what_the_library_already_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ARCHIV_HOME", raising=False)
+    monkeypatch.setattr(setup_cli, "detect_loopback_models", lambda: ())
+    library = tmp_path / "library"
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("Call the insurer before March.\n", encoding="utf-8")
+
+    empty = CliRunner().invoke(app, ["setup"], input=f"{library}\n\ns\n")
+    first = CliRunner().invoke(app, ["setup"], input=f"\n{folder}\ns\n")
+    again = CliRunner().invoke(app, ["setup"], input="\n\ns\n")
+
+    assert "No documents added yet." in empty.output
+    assert f"Added from {folder}" in first.output
+    assert "No folder added this time; the library holds 1 document(s)." in again.output
+    assert "No documents added yet" not in again.output
+
+
+def test_missing_tk_names_the_desktop_app_not_a_test_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def without_tk(name: str, *args: object, **kwargs: object) -> object:
+        if name == "archiv.ui.tk_product":
+            raise ModuleNotFoundError("No module named 'tkinter'", name="tkinter")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(builtins, "__import__", without_tk)
+
+    result = CliRunner().invoke(app, ["ui", "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 1
+    assert "the desktop app needs Tk" in result.stderr
+    assert "sudo dnf install python3-tkinter" in result.stderr
+    assert "test console" not in result.stderr
+
+
+def test_every_command_is_in_a_help_panel_with_everyday_use_first() -> None:
+    # Typer builds its own command classes, so the tree is read by shape, not by type.
+    group: Any = typer.main.get_command(app)
+    commands: dict[str, Any] = group.commands
+    visible = [name for name, command in commands.items() if not command.hidden]
+    listed = [name for names in HELP_PANELS.values() for name in names]
+
+    assert sorted(listed) == sorted(visible), "HELP_PANELS must list every command once"
+    assert next(iter(HELP_PANELS)) == "Everyday use"
+    assert visible[:4] == ["setup", "add", "find", "ask"]
+
+
+def test_help_shows_everyday_use_before_anything_else() -> None:
+    result = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "100"})
+
+    panels = [line for line in result.output.splitlines() if line.startswith("╭─")]
+    assert "Everyday use" in panels[1]  # panels[0] is the options panel
+    assert "Commands" not in "".join(panels), "a command fell outside every named panel"
+
+
+def _tiny_png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "white").save(buffer, format="PNG")
+    return buffer.getvalue()

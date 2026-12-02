@@ -34,6 +34,25 @@ def _current_home() -> tuple[Path | None, Path | None]:
         return None, Path(home_pointer_path().read_text(encoding="utf-8").strip())
 
 
+def _document_count(root: Path) -> int:
+    """How many documents the library holds, or 0 when it cannot tell."""
+
+    import sqlite3
+
+    database = ArchivLayout.resolve(root).database
+    if not database.is_file():
+        return 0
+    try:
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            row = connection.execute("SELECT COUNT(*) FROM objects").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return 0
+    return int(row[0]) if row else 0
+
+
 def _choose_model(home: Path) -> str:
     """Prompt until a model is saved or skipped; return a one-line outcome."""
 
@@ -138,7 +157,12 @@ def register_setup_command(app: typer.Typer) -> None:
             )
             answer = typer.prompt("   Documents folder (Enter to skip)", default="").strip()
             folder = Path(answer) if answer else None
-        added = "No documents added yet. Use `archiv add <folder>` later."
+        held = _document_count(layout.root)
+        added = (
+            f"No folder added this time; the library holds {held} document(s)."
+            if held
+            else "No documents added yet. Use `archiv add <folder>` later."
+        )
         if folder is not None:
             folder = folder.expanduser().resolve()
             if not folder.is_dir():
@@ -158,7 +182,7 @@ def register_setup_command(app: typer.Typer) -> None:
                 added = (
                     f"Added from {folder} (counts above)."
                     if not code
-                    else f"Some files in {folder} could not be added; `archiv status` lists them."
+                    else f"Some files in {folder} could not be added; they are listed above."
                 )
 
         typer.echo("\n3. Which AI model should answer questions? It must run on this computer.")

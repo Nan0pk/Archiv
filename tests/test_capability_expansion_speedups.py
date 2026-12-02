@@ -146,10 +146,10 @@ def test_parallel_add_sources_and_compound_suffixes(tmp_path: Path) -> None:
     assert "file2.md" in cand_names
     assert "file3.rtf" in cand_names
     assert "file4_dup.txt" in cand_names
-    assert rejected == 0
+    assert rejected == []
 
     # Run _add_sources (parallel path since len(candidates) > 1)
-    results, index, counts = _add_sources(source_dir, home=home, rebuild_derived=False)
+    results, index, counts, _problems = _add_sources(source_dir, home=home, rebuild_derived=False)
     assert counts.supported >= 5
     assert counts.failed == 0
     assert counts.rejected == 0

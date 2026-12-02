@@ -51,8 +51,15 @@ app.add_typer(memory_app, name="memory")
 def main() -> None:
     """Console entry point: a missing remembered library is a sentence, not a traceback."""
 
+    import logging
+
     from archiv.storage.layout import MissingLibraryError
 
+    # Archiv itself never logs; it reports through its own output and records. Without a
+    # handler, Python prints any library's warning straight to the terminal, so a damaged
+    # PDF showed a bare "EOF marker not found" with no file name. Archiv already names that
+    # file and says why it was not added, so library warnings are not printed.
+    logging.getLogger().addHandler(logging.NullHandler())
     try:
         app()
     except MissingLibraryError as error:
@@ -323,6 +330,59 @@ def search_command(
             sort_keys=True,
         )
     )
+
+
+# `archiv --help` groups commands the way the README does, everyday use first. Every visible
+# top-level command must be listed once; tests/test_cli_help.py fails otherwise.
+HELP_PANELS: dict[str, tuple[str, ...]] = {
+    "Everyday use": ("setup", "add", "find", "ask", "source", "report", "status", "ui"),
+    "Keeping and moving your data": ("backup", "export", "restore", "sample-vault"),
+    "Files and formats": (
+        "ingest",
+        "formats",
+        "benchmark-ocr",
+        "rebuild-derived",
+        "rebuild-search-index",
+        "search",
+        "process",
+    ),
+    "Tasks, checks and reports": (
+        "doctor",
+        "version",
+        "run",
+        "verify",
+        "generate-report",
+        "verify-report",
+        "source-marker",
+        "diagnostics-export",
+    ),
+    "Images, faces and the entity graph": ("who", "images", "faces", "graph"),
+    "AI models": ("model",),
+    "Memory (separate, optional track)": ("memory",),
+}
+
+
+def _arrange_help(target: typer.Typer) -> None:
+    """Put each command in its help panel, and the panels in the order above."""
+
+    order = {name: index for index, name in enumerate(n for ns in HELP_PANELS.values() for n in ns)}
+    panel = {name: title for title, names in HELP_PANELS.items() for name in names}
+
+    def command_name(info: typer.models.CommandInfo) -> str:
+        callback_name = info.callback.__name__ if info.callback else ""
+        return info.name or typer.main.get_command_name(callback_name)
+
+    for info in target.registered_commands:
+        info.rich_help_panel = panel.get(command_name(info), info.rich_help_panel)
+    for group in target.registered_groups:
+        if group.name:
+            group.rich_help_panel = panel.get(group.name, group.rich_help_panel)
+    last = len(order)
+    target.registered_commands.sort(key=lambda info: order.get(command_name(info), last))
+    target.registered_groups.sort(key=lambda group: order.get(group.name or "", last))
+
+
+_arrange_help(app)
 
 
 if __name__ == "__main__":

@@ -6,12 +6,13 @@ import functools
 import json
 import multiprocessing
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, cast
 from uuid import uuid4
@@ -73,12 +74,64 @@ def _is_supported_path(path: Path) -> bool:
         return False
 
 
-def _candidates(source: Path) -> tuple[list[Path], int]:
+def _candidates(source: Path) -> tuple[list[Path], list[Path]]:
+    """Split a folder into files Archiv reads and files whose kind it does not read."""
+
     if source.is_file():
-        return [source], 0
+        return [source], []
     files = sorted(path for path in source.rglob("*") if path.is_file())
     supported = [path for path in files if _is_supported_path(path)]
-    return supported, len(files) - len(supported)
+    return supported, [path for path in files if not _is_supported_path(path)]
+
+
+@dataclass(frozen=True)
+class AddProblem:
+    """One file from an `add` that was not added, or was added but only in part."""
+
+    path: Path
+    kind: str  # "unsupported", "unreadable" or "partial"
+    reason: str
+
+
+_ERROR_NAME_PREFIX = re.compile(r"^(?:[A-Za-z_.]*(?:Error|Exception): )+")
+# What each optional processing step does, in words for someone who has never seen its name.
+_PROCESSOR_WORDS = {"archiv.visual-ocr": "text in pictures and scanned pages was not read"}
+
+
+def _error_reason(error: Exception) -> str:
+    """The error's own message, without the programming names of the errors that carried it."""
+
+    text = _ERROR_NAME_PREFIX.sub("", str(error).strip())
+    return text or type(error).__name__
+
+
+def _unsupported_reason(path: Path) -> str:
+    suffix = path.suffix.casefold()
+    return f"Archiv does not read {suffix} files" if suffix else "the file has no extension"
+
+
+def _skip_detail(item: ProcessingEvidence) -> str | None:
+    if item.error:
+        return item.error
+    if item.output_path is None:
+        return None
+    try:
+        manifest = json.loads(Path(item.output_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    reason = cast(dict[str, object], manifest).get("reason") if isinstance(manifest, dict) else None
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _partial_reason(result: IngestionResult) -> str:
+    parts: list[str] = []
+    for item in result.processing:
+        if item.status != "skipped":
+            continue
+        what = _PROCESSOR_WORDS.get(item.processor, f"{item.processor} was skipped")
+        detail = _skip_detail(item)
+        parts.append(f"{what} ({detail})" if detail else what)
+    return "; ".join(parts)
 
 
 def _prepare_candidate_task(
@@ -104,8 +157,10 @@ def _add_sources(
     home: Path | None,
     rebuild_derived: bool,
     full_index: bool = False,
-) -> tuple[list[IngestionResult], SearchIndexBuild | None, IngestionCounts]:
-    candidates, rejected = _candidates(source)
+) -> tuple[list[IngestionResult], SearchIndexBuild | None, IngestionCounts, list[AddProblem]]:
+    candidates, unsupported = _candidates(source)
+    rejected = len(unsupported)
+    problems = [AddProblem(path, "unsupported", _unsupported_reason(path)) for path in unsupported]
     layout = ArchivLayout.resolve(home)
     layout.ensure()
     database = ArchivDatabase(layout.database)
@@ -123,10 +178,14 @@ def _add_sources(
                 processor_skipped = any(item.status == "skipped" for item in result.processing)
                 skipped += processor_skipped
                 degraded += processor_skipped
-            except UnsupportedFormatError:
+                if processor_skipped:
+                    problems.append(AddProblem(active, "partial", _partial_reason(result)))
+            except UnsupportedFormatError as error:
                 rejected += 1
-            except (OSError, RuntimeError, ValueError):
+                problems.append(AddProblem(active, "unsupported", _error_reason(error)))
+            except (OSError, RuntimeError, ValueError) as error:
                 failed += 1
+                problems.append(AddProblem(active, "unreadable", _error_reason(error)))
     else:
         num_workers = min(os.cpu_count() or 4, 8, len(candidates))
         candidate_order = {p: i for i, p in enumerate(candidates)}
@@ -203,8 +262,10 @@ def _add_sources(
                     if error is not None:
                         if isinstance(error, UnsupportedFormatError):
                             rejected += 1
+                            problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
                         else:
                             failed += 1
+                            problems.append(AddProblem(cand, "unreadable", _error_reason(error)))
                             record_ingestion_failure(
                                 database,
                                 source=cand,
@@ -227,10 +288,14 @@ def _add_sources(
                         )
                         skipped += processor_skipped
                         degraded += processor_skipped
-                    except UnsupportedFormatError:
+                        if processor_skipped:
+                            problems.append(AddProblem(cand, "partial", _partial_reason(result)))
+                    except UnsupportedFormatError as error:
                         rejected += 1
-                    except (OSError, RuntimeError, ValueError):
+                        problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
+                    except (OSError, RuntimeError, ValueError) as error:
                         failed += 1
+                        problems.append(AddProblem(cand, "unreadable", _error_reason(error)))
 
         ordered_results.sort(key=lambda item: item[0])
         results = [res for _, res in ordered_results]
@@ -259,7 +324,56 @@ def _add_sources(
             degraded=degraded,
             failed=failed,
         ),
+        sorted(problems, key=lambda problem: str(problem.path)),
     )
+
+
+PROBLEM_HEADINGS = {
+    "unreadable": "Not added, because the file could not be read:",
+    "unsupported": "Not added, because Archiv does not read this kind of file:",
+    "partial": "Added, but only partly searchable:",
+}
+PROBLEMS_LISTED = 10
+
+
+def _shown_path(path: Path, source: Path) -> str:
+    if source.is_dir():
+        try:
+            return str(path.relative_to(source))
+        except ValueError:
+            pass
+    return path.name
+
+
+def _echo_problems(problems: list[AddProblem], source: Path, *, err: bool) -> None:
+    """Name each file that was not added, or added only in part, and say why."""
+
+    for kind, heading in PROBLEM_HEADINGS.items():
+        group = [problem for problem in problems if problem.kind == kind]
+        if not group:
+            continue
+        typer.echo(heading, err=err)
+        for problem in group[:PROBLEMS_LISTED]:
+            typer.echo(f"  {_shown_path(problem.path, source)}: {problem.reason}", err=err)
+        rest = group[PROBLEMS_LISTED:]
+        if rest:
+            by_suffix: dict[str, int] = {}
+            for problem in rest:
+                key = problem.path.suffix.casefold() or "no extension"
+                by_suffix[key] = by_suffix.get(key, 0) + 1
+            kinds = ", ".join(f"{count} {key}" for key, count in sorted(by_suffix.items()))
+            typer.echo(f"  …and {len(rest)} more ({kinds}). `--json` lists every one.", err=err)
+
+
+def _model_words(model: dict[str, object]) -> str:
+    """The configured model as a person would say it, not as the settings file stores it."""
+
+    name, endpoint = model.get("model"), model.get("endpoint")
+    if model.get("adapter") == "openai-compatible-loopback":
+        return f"{name} on this computer ({endpoint})"
+    if model.get("adapter") == "remote-evaluation":
+        return f"{name} off this computer, at {endpoint} (evaluation archives only)"
+    return "none chosen; search works without one, and `archiv setup` chooses one"
 
 
 def _provenance_phrase(provenance: str, *, a_model_ran: bool) -> str:
@@ -534,7 +648,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         """Add supported files and immediately refresh the local search index."""
 
         try:
-            results, index, counts = _add_sources(
+            results, index, counts, problems = _add_sources(
                 source,
                 home=home,
                 rebuild_derived=rebuild_derived,
@@ -564,6 +678,10 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             # should read "rejected_unsupported" or "ingestion_summary.rejected".
             "skipped_unsupported": rejected,
             "failed": failed,
+            "problems": [
+                {"path": str(problem.path), "kind": problem.kind, "reason": problem.reason}
+                for problem in problems
+            ],
             "search_index": None if index is None else index.model_dump(mode="json"),
             "ingestion_summary": counts.model_dump(mode="json"),
         }
@@ -579,6 +697,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
                 typer.echo(f"Rejected unsupported: {rejected}", err=True)
             if failed:
                 typer.echo(f"Failed validation or extraction: {failed}", err=True)
+            _echo_problems(problems, source, err=True)
             if summary_out is not None:
                 typer.echo(f"Private aggregate summary: {summary_out}")
             raise typer.Exit(code=1)
@@ -594,6 +713,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             typer.echo(f"Failed validation or extraction: {failed}")
         if degraded:
             typer.echo(f"Partially searchable (degraded): {degraded}")
+        _echo_problems(problems, source, err=False)
         if summary_out is not None:
             typer.echo(f"Private aggregate summary: {summary_out}")
         typer.echo(f"Indexed: {index.object_count} document(s), {index.segment_count} passage(s)")
@@ -905,7 +1025,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             f"Ask runs: {ask_runs.get('succeeded', 0)} succeeded, "
             f"{sum(ask_runs.values()) - ask_runs.get('succeeded', 0)} other"
         )
-        typer.echo(f"Model: {model['adapter']}")
+        typer.echo(f"Model: {_model_words(model)}")
         if summary_out is not None:
             typer.echo(f"Private aggregate summary: {summary_out}")
         for error in cast(list[str], payload["errors"]):

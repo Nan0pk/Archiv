@@ -39,6 +39,24 @@
   from the command line opens straight to the library; the "Sources" page, which promised an
   action the app did not have, is gone.
 
+### First-run messages
+
+- `archiv add` names every file it did not add, or added only in part, and says why: damaged,
+  a kind of file Archiv does not read, or text in pictures not read (with the reason, such as
+  Tesseract not being installed). Before, it gave only counts. More than ten of one kind are
+  summed up by file type; `--json` lists every one.
+- A damaged PDF no longer prints a bare library warning such as `EOF marker not found` before
+  Archiv's own output.
+- Running `archiv setup` again no longer says "No documents added yet" when the library
+  already holds documents; it says how many it holds. When files could not be added, it
+  points at the list `add` printed instead of at `archiv status`, which does not list them.
+- `archiv status` names the model and where it runs (`llama3.2:3b on this computer`) instead
+  of the internal adapter name.
+- `archiv` and `archiv --help` group the commands the way the README does, everyday use
+  first.
+- Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
+  instead of naming the maintainers' test console.
+
 ### PDF reading
 
 - pypdf is updated from 7.0.0 to 7.1.1. Some PDFs store bookmark titles and comments as UTF-8
