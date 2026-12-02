@@ -610,9 +610,9 @@
         "S18A"
       ],
       "acceptance": {
-        "kind": "artifact",
+        "kind": "command",
         "targets": [
-          "docs/plan/decisions/S18B-real-model-trial.json"
+          "python scripts/score_trial.py check docs/plan/decisions/S18B-real-model-trial.json"
         ]
       }
     },

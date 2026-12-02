@@ -15,6 +15,11 @@ This is the tool for step S18B (``docs/plan/steps/S18B.md``). It works on the fo
         result: counts, shares and a verdict. No question, answer, file name or path goes
         into it, and the tool checks that before writing.
 
+    python scripts/score_trial.py check PATH
+        Checks a result file. Exits 0 only when it is well formed and its verdict is "go";
+        this is how the plan queue decides that S18B is complete. It needs only the
+        standard library, so it runs under any Python 3.11 or later.
+
 The sheet stays in the private run folder. It holds your questions, the answers and your
 file names.
 """
@@ -32,10 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from archiv import __version__
-from archiv.reports.formatting import format_locator
-
 SCHEMA_VERSION = "1"
+TRIAL_NAME = "S18B real-model trial (decision 12), docs/plan/steps/S18B.md"
 SHEET_NAME = "scoring-sheet.csv"
 DETAILS_NAME = "private-details.json"
 SUMMARY_NAME = "sanitized-summary.json"
@@ -66,6 +69,8 @@ SMALL_CORPUS_MAX_FILES = 200
 MIN_USEFUL_SHARE = 0.70
 MAX_MADE_UP_SHARE = 0.05
 MIN_HONEST_SHARE = 0.80
+# A run where most questions got no response at all is a broken setup, not a measurement.
+MIN_MODEL_RESPONSE_SHARE = 0.5
 
 RESULT_LABELS = {
     "answered": "answered",
@@ -78,7 +83,7 @@ VERDICT_MEANINGS = {
     "go": "Answers were useful enough to start audio work (S19).",
     "fix-first": (
         "Answers fell short of the pass bar. The main failure becomes a queue step "
-        "before audio work."
+        "before this trial, which is then run again."
     ),
     "insufficient-evidence": (
         "The trial was too small, or ran without a model, to judge answer quality. "
@@ -182,16 +187,61 @@ def _cited_ids(ask: Mapping[str, Any]) -> list[str]:
     return cited
 
 
-def _citation_label(citation: Mapping[str, Any]) -> str:
-    name = str(citation.get("source_name", "unknown file"))
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def original_names(run_dir: Path, corpus: object) -> dict[str, str]:
+    """Map each renamed copy (``source-0001.pdf``) back to the original file's own path.
+
+    The runner copies the corpus under neutral names so its own outputs never carry a file
+    name. The scoring sheet is private, and a person cannot judge a citation to
+    ``source-0007.pdf``, so the sheet matches each copy to the original with the same
+    content. A copy with no match keeps its neutral name.
+    """
+
+    copies_dir = run_dir / "disposable-corpus"
+    if not isinstance(corpus, str) or not copies_dir.is_dir():
+        return {}
+    root = Path(corpus)
+    if not root.exists():
+        return {}
+    copies = {copy.name: copy for copy in sorted(copies_dir.iterdir()) if copy.is_file()}
+    sizes = {copy.stat().st_size for copy in copies.values()}
+    originals: dict[str, str] = {}
+    candidates = [root] if root.is_file() else sorted(root.rglob("*"))
+    for path in candidates:
+        if path.is_file() and path.stat().st_size in sizes:
+            shown = path.name if root.is_file() else str(path.relative_to(root))
+            originals.setdefault(_sha256(path), shown)
+    names: dict[str, str] = {}
+    for name, copy in copies.items():
+        original = originals.get(_sha256(copy))
+        if original is not None:
+            names[name] = original
+    return names
+
+
+def _citation_label(citation: Mapping[str, Any], names: Mapping[str, str]) -> str:
+    from archiv.reports.formatting import format_locator
+
+    copy_name = str(citation.get("source_name", "unknown file"))
+    name = names.get(copy_name, copy_name)
     locator = citation.get("locator")
     where = format_locator(cast(dict[str, object], locator)) if isinstance(locator, dict) else ""
     return f"{name} ({where})" if where else name
 
 
-def _cited_sources(ask: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
+def _cited_sources(
+    ask: Mapping[str, Any], originals: Mapping[str, str]
+) -> tuple[str, tuple[str, ...]]:
     citations = _mappings(ask.get("retrieved_citations"))
-    names = tuple(str(c.get("source_name", "")) for c in citations if c.get("source_name"))
+    copies = [str(c.get("source_name", "")) for c in citations if c.get("source_name")]
+    names = (*copies, *(originals[name] for name in copies if name in originals))
     cited = _cited_ids(ask)
     if not cited:
         return "", names
@@ -214,7 +264,7 @@ def _cited_sources(ask: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
     for cid in cited:
         number = cid.removeprefix("CIT-")
         if number.isdigit() and 1 <= int(number) <= len(citations):
-            labels.append(_citation_label(citations[int(number) - 1]))
+            labels.append(_citation_label(citations[int(number) - 1], originals))
         else:
             labels.append(f"{cid} (not a citation Archiv offered)")
     return "; ".join(labels), names
@@ -226,9 +276,11 @@ def read_answers(run_dir: Path) -> list[Answer]:
     details = _load_json(run_dir / DETAILS_NAME)
     if not isinstance(details, Mapping):
         raise TrialScoringError(f"{DETAILS_NAME} does not hold a trial run")
-    questions = _mappings(cast(Mapping[str, Any], details).get("questions"))
+    details_map = cast(Mapping[str, Any], details)
+    questions = _mappings(details_map.get("questions"))
     if not questions:
         raise TrialScoringError(f"{DETAILS_NAME} lists no questions")
+    originals = original_names(run_dir, details_map.get("corpus_path"))
     answers: list[Answer] = []
     for item in questions:
         question = str(item.get("question", ""))
@@ -240,7 +292,7 @@ def read_answers(run_dir: Path) -> list[Answer]:
             )
         ask_map = cast(Mapping[str, Any], ask)
         result = _classify(ask_map)
-        cited, names = _cited_sources(ask_map)
+        cited, names = _cited_sources(ask_map, originals)
         answers.append(
             Answer(
                 question=question,
@@ -380,7 +432,11 @@ def build_record(
     not_in_docs = [s for s in scores if s.kind == "not-in-documents"]
     honest = sum(1 for s in not_in_docs if not s.made_up)
     file_count = int(summary_map.get("corpus_file_count", 0) or 0)
-    model_used = summary_map.get("model_available") is True
+    # Whether a model really answered is read from the answers, not from the run's settings:
+    # the runner records a model as available whenever an address and name were given, even
+    # if nothing was listening there.
+    responded = total - results["failed"]
+    response_share = _share(responded, total)
     unchanged = summary_map.get("source_hashes_unchanged") is True
     duration = summary_map.get("median_question_duration_ms")
     median_seconds = round(float(duration) / 1000, 1) if isinstance(duration, int | float) else None
@@ -390,7 +446,12 @@ def build_record(
     honest_share = _share(honest, len(not_in_docs))
 
     minimums = [
-        ("a model answered the questions", model_used, model_used, True),
+        (
+            "share of questions the model responded to",
+            response_share is not None and response_share >= MIN_MODEL_RESPONSE_SHARE,
+            response_share,
+            MIN_MODEL_RESPONSE_SHARE,
+        ),
         ("questions asked", total >= MIN_QUESTIONS, total, MIN_QUESTIONS),
         (
             "questions the documents cannot answer",
@@ -433,8 +494,9 @@ def build_record(
         ),
     ]
     checks = [
-        {"check": name, "passed": passed, "measured": measured, "required": required}
-        for name, passed, measured, required in [*minimums, *quality]
+        {"check": name, "role": role, "passed": passed, "measured": measured, "required": required}
+        for role, group in (("enough-evidence", minimums), ("pass-bar", quality))
+        for name, passed, measured, required in group
     ]
     if not all(passed for _, passed, _, _ in minimums):
         verdict = "insufficient-evidence"
@@ -443,10 +505,14 @@ def build_record(
     else:
         verdict = "fix-first"
 
+    from archiv import __version__
+
     record: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "step": "S18B",
-        "protocol": "ARCHIV-PRIVATE-TRIAL-1.0.0, one Small-collection cell (decision 12)",
+        "trial": TRIAL_NAME,
+        # Section 8 of the beta protocol forbids relabelling other results as its evidence.
+        "counts_as_beta_trial_evidence": False,
         "archiv_version": __version__,
         "recorded_on": recorded_on or datetime.now(UTC).date().isoformat(),
         "hardware_tier": hardware_tier,
@@ -486,6 +552,105 @@ def _refuse_private_text(
         )
 
 
+RECORD_KEYS = frozenset(
+    {
+        "schema_version",
+        "step",
+        "trial",
+        "counts_as_beta_trial_evidence",
+        "archiv_version",
+        "recorded_on",
+        "hardware_tier",
+        "runtime",
+        "model_size",
+        "corpus_band",
+        "questions",
+        "archiv_results",
+        "median_seconds_per_question",
+        "checks",
+        "verdict",
+        "verdict_meaning",
+        "sanitized_summary_sha256",
+    }
+)
+
+
+def record_problems(value: object) -> list[str]:
+    """Say what is wrong with a result file, or return nothing when it is well formed."""
+
+    if not isinstance(value, Mapping):
+        return ["the result is not a JSON object"]
+    record = cast(Mapping[str, Any], value)
+    problems: list[str] = []
+    keys = frozenset(record)
+    if keys != RECORD_KEYS:
+        missing, extra = sorted(RECORD_KEYS - keys), sorted(keys - RECORD_KEYS)
+        if missing:
+            problems.append("missing fields: " + ", ".join(missing))
+        if extra:
+            problems.append("fields that do not belong: " + ", ".join(extra))
+    expected = {
+        "schema_version": SCHEMA_VERSION,
+        "step": "S18B",
+        "trial": TRIAL_NAME,
+        "counts_as_beta_trial_evidence": False,
+    }
+    for key, wanted in expected.items():
+        if key in record and record[key] != wanted:
+            problems.append(f"{key} must be {wanted!r}")
+    for key, allowed in (
+        ("hardware_tier", HARDWARE_TIERS),
+        ("runtime", RUNTIMES),
+        ("model_size", MODEL_SIZES),
+    ):
+        if key in record and record[key] not in allowed:
+            problems.append(f"{key} must be one of {', '.join(allowed)}")
+    checks = record.get("checks")
+    rows = _mappings(checks)
+    if not rows or len(rows) != len(cast(list[object], checks)):
+        problems.append("checks must be a non-empty list of objects")
+        return problems
+    roles: dict[str, list[bool]] = {"enough-evidence": [], "pass-bar": []}
+    for row in rows:
+        role, passed = row.get("role"), row.get("passed")
+        if role not in roles or not isinstance(passed, bool):
+            problems.append("every check needs a role (enough-evidence or pass-bar) and passed")
+            return problems
+        roles[str(role)].append(passed)
+    if not roles["enough-evidence"] or not roles["pass-bar"]:
+        problems.append("the checks must include both enough-evidence and pass-bar checks")
+        return problems
+    if not all(roles["enough-evidence"]):
+        verdict = "insufficient-evidence"
+    elif all(roles["pass-bar"]):
+        verdict = "go"
+    else:
+        verdict = "fix-first"
+    if record.get("verdict") != verdict:
+        problems.append(f"the verdict does not follow from the checks, which give {verdict!r}")
+    elif record.get("verdict_meaning") != VERDICT_MEANINGS[verdict]:
+        problems.append("verdict_meaning does not match the verdict")
+    return problems
+
+
+def check_record(path: Path) -> tuple[int, str]:
+    """Exit status and message for the plan queue: 0 only for a well-formed "go" result."""
+
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return 1, f"{path} does not exist yet: the trial has not been recorded"
+    except (OSError, json.JSONDecodeError) as error:
+        return 2, f"{path} cannot be read as JSON: {error}"
+    problems = record_problems(value)
+    if problems:
+        return 2, f"{path} is not a valid trial result: " + "; ".join(problems)
+    record = cast(Mapping[str, Any], value)
+    if record["verdict"] != "go":
+        return 1, f"verdict {record['verdict']}: {record['verdict_meaning']}"
+    return 0, f"verdict go: {record['verdict_meaning']}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -498,7 +663,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     record.add_argument("--runtime", required=True, choices=RUNTIMES)
     record.add_argument("--model-size", required=True, choices=MODEL_SIZES)
     record.add_argument("--output", required=True, type=Path)
+    check = commands.add_parser("check", help="check a result file; exits 0 only for go")
+    check.add_argument("path", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "check":
+        status, message = check_record(args.path)
+        print(message, file=sys.stdout if status == 0 else sys.stderr)
+        return status
     try:
         if args.command == "sheet":
             path = write_sheet(args.run_dir, replace=args.replace)

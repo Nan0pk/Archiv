@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
 import sys
+import threading
 from argparse import Namespace
 from collections.abc import Sequence
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -16,11 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import score_trial  # noqa: E402
-from field_trial.common import load_benchmark  # noqa: E402
-from field_trial.fixtures import FakeModelServer, generate_public_corpus  # noqa: E402
 from field_trial.runner import run_private_trial  # noqa: E402
-
-BENCHMARK = ROOT / "benchmarks/field_trial/benchmark.json"
 
 
 def _citation(name: str, page: int) -> dict[str, Any]:
@@ -77,7 +76,7 @@ def _run(
     unchanged: bool = True,
 ) -> Path:
     run = tmp_path / "run"
-    run.mkdir()
+    run.mkdir(parents=True)
     questions: list[dict[str, Any]] = []
     for number, ask in enumerate(asks, start=1):
         item: dict[str, Any] = {"question": f"Private question number {number}?"}
@@ -362,16 +361,148 @@ def test_command_line_writes_sheet_then_record(
     assert "Verdict: insufficient-evidence" in capsys.readouterr().out
 
 
-def test_sheet_reads_a_real_private_run(tmp_path: Path) -> None:
-    benchmark = load_benchmark(BENCHMARK)
+def test_a_run_where_no_model_responded_is_insufficient_evidence(tmp_path: Path) -> None:
+    # What the runner records when an address and model name were given but nothing was
+    # listening: it still calls the model "available".
+    run = _run(tmp_path, [{"status": "failed", "errors": ["model request failed"]}] * 30)
+    score_trial.write_sheet(run)
+    _fill(run, [("answerable", "1", "no")] * 30)
+
+    record = _record(run)
+
+    assert record["verdict"] == "insufficient-evidence"
+    responded = _check(record, "share of questions the model responded to")
+    assert (responded["passed"], responded["measured"]) == (False, 0.0)
+
+
+def test_record_does_not_claim_to_be_beta_trial_evidence(tmp_path: Path) -> None:
+    record = _record(_scored_run(tmp_path))
+
+    assert record["counts_as_beta_trial_evidence"] is False
+    assert "ARCHIV-PRIVATE-TRIAL" not in json.dumps(record)
+
+
+def _write(path: Path, record: dict[str, Any]) -> Path:
+    path.write_text(json.dumps(record))
+    return path
+
+
+def test_check_passes_only_a_well_formed_go_result(tmp_path: Path) -> None:
+    go = _record(_scored_run(tmp_path / "go"))
+    fix = _record(_scored_run(tmp_path / "fix", useful_low=20))
+    thin = _record(_scored_run(tmp_path / "thin", total=10))
+
+    assert score_trial.check_record(_write(tmp_path / "go.json", go))[0] == 0
+    assert score_trial.check_record(_write(tmp_path / "fix.json", fix)) == (
+        1,
+        "verdict fix-first: " + score_trial.VERDICT_MEANINGS["fix-first"],
+    )
+    assert score_trial.check_record(_write(tmp_path / "thin.json", thin))[0] == 1
+    status, message = score_trial.check_record(tmp_path / "absent.json")
+    assert (status, "has not been recorded" in message) == (1, True)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (
+            {
+                "verdict": "go",
+                "verdict_meaning": "Answers were useful enough to start audio work (S19).",
+            },
+            "does not follow from the checks",
+        ),
+        ({"counts_as_beta_trial_evidence": True}, "counts_as_beta_trial_evidence must be"),
+        ({"questions_asked": ["What is in my will?"]}, "fields that do not belong"),
+        ({"runtime": "a cloud service"}, "runtime must be one of"),
+        ({"checks": []}, "checks must be a non-empty list"),
+    ],
+)
+def test_check_refuses_a_tampered_or_malformed_result(
+    tmp_path: Path, change: dict[str, Any], problem: str
+) -> None:
+    record = _record(_scored_run(tmp_path, useful_low=20))
+    record.update(change)
+
+    status, message = score_trial.check_record(_write(tmp_path / "result.json", record))
+
+    assert status == 2
+    assert problem in message
+
+
+def test_check_runs_without_archiv_installed(tmp_path: Path) -> None:
+    # The plan queue runs the check with whatever Python is first on the path. With -S no
+    # site-packages are loaded, so archiv cannot be imported.
+    path = _write(tmp_path / "result.json", _record(_scored_run(tmp_path)))
+    script = ROOT / "scripts/score_trial.py"
+
+    completed = subprocess.run(
+        [sys.executable, "-S", str(script), "check", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith("verdict go")
+
+
+class _AlwaysCitesFirstSource(BaseHTTPRequestHandler):
+    """A loopback model that answers every question from the first passage it is offered."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        prompt = str(json.loads(self.rfile.read(length))["messages"][0]["content"])
+        if "[CIT-1]" in prompt:
+            content = {
+                "schema_version": "1",
+                "paragraphs": [
+                    {
+                        "paragraph_id": "P1",
+                        "text": "From the first source.",
+                        "citation_ids": ["CIT-1"],
+                    }
+                ],
+                "claims": [],
+                "insufficient_evidence": [],
+                "contradictions": [],
+            }
+        else:
+            content = {
+                "schema_version": "1",
+                "paragraphs": [],
+                "claims": [],
+                "insufficient_evidence": ["Nothing was retrieved."],
+                "contradictions": [],
+            }
+        body = json.dumps({"choices": [{"message": {"content": json.dumps(content)}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        del format, args
+
+
+def test_sheet_from_a_real_run_shows_answers_with_original_file_names(tmp_path: Path) -> None:
     corpus = tmp_path / "corpus"
-    generate_public_corpus(benchmark, corpus)
-    items = cast(list[dict[str, object]], benchmark["questions"])
-    questions = [str(item["question"]) for item in items][:3]
+    (corpus / "meetings").mkdir(parents=True)
+    (corpus / "meetings" / "Board minutes March.md").write_text(
+        "# Board minutes\n\nThe pilot start date is 14 March.\n", encoding="utf-8"
+    )
+    (corpus / "Landlord letter.txt").write_text(
+        "The landlord agreed to repair the boiler.\n", encoding="utf-8"
+    )
+    questions = ["When is the pilot start date?", "Did the landlord repair the boiler?"]
     question_file = tmp_path / "questions.json"
     question_file.write_text(json.dumps(questions))
     run = tmp_path / "run"
-    with FakeModelServer(benchmark) as server:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _AlwaysCitesFirstSource)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
         run_private_trial(
             Namespace(
                 corpus=corpus,
@@ -380,19 +511,25 @@ def test_sheet_reads_a_real_private_run(tmp_path: Path) -> None:
                 questions=question_file,
                 archiv_command="archiv",
                 evidence_limit=8,
-                model_endpoint=server.endpoint,
-                model_name="archiv-field-trial-fixture",
+                model_endpoint=f"http://127.0.0.1:{server.server_address[1]}",
+                model_name="stand-in",
             )
         )
+    finally:
+        server.shutdown()
+        server.server_close()
 
     score_trial.write_sheet(run)
+
     rows = _sheet_rows(run)
     assert [row["question"] for row in rows] == questions
-    assert all(row["archiv_result"] in score_trial.RESULT_LABELS.values() for row in rows)
+    assert [row["archiv_result"] for row in rows] == ["answered", "answered"]
+    assert rows[0]["answer"] == "From the first source."
+    assert rows[0]["cited_sources"].startswith("meetings/Board minutes March.md (")
+    assert rows[1]["cited_sources"].startswith("Landlord letter.txt (")
 
-    _fill(run, [("answerable", "4", "no")] * 3)
-    record = _record(run)
-    assert record["verdict"] == "insufficient-evidence"
-    assert record["corpus_band"] == "below-small"
-    rendered = json.dumps(record)
+    _fill(run, [("answerable", "5", "no")] * 2)
+    rendered = json.dumps(_record(run))
+    assert "Board minutes" not in rendered
+    assert "Landlord" not in rendered
     assert all(question not in rendered for question in questions)
