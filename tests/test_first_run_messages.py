@@ -177,6 +177,39 @@ def test_a_picture_whose_text_reading_failed_is_named(
     ) in result.output
 
 
+def test_a_text_pdf_is_not_named_when_tesseract_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Picture reading then fails before it looks at any page, as it does where the sandbox
+    # cannot start. Every page has text, so nothing was lost.
+    from format_matrix_support import build_blank_pdf, build_pdf
+
+    _stand_in_tesseract(tmp_path, monkeypatch, fail_when=None)
+    tesseract = tmp_path / "bin" / "tesseract"
+    tesseract.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(127)\n", encoding="utf-8")
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "typed.pdf").write_bytes(build_pdf())
+    (folder / "scanned.pdf").write_bytes(build_blank_pdf())
+
+    result = CliRunner().invoke(
+        app, ["add", str(folder), "--home", str(tmp_path / "library"), "--json"]
+    )
+
+    payload = json.loads(result.output)
+    statuses = [
+        item["status"]
+        for added in payload["added"]
+        for item in added["processing"]
+        if item["processor"] == "archiv.visual-ocr"
+    ]
+    assert statuses == ["failed", "failed"], "picture reading must fail for both PDFs here"
+    assert [(Path(p["path"]).name, p["reason"].split(" (")[0]) for p in payload["problems"]] == [
+        ("scanned.pdf", "1 page(s) with no text layer could not be read")
+    ]
+    assert payload["ingestion_summary"]["degraded"] == 1
+
+
 def test_a_scan_whose_second_page_could_not_be_read_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

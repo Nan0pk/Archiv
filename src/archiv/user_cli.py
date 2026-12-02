@@ -162,17 +162,18 @@ def _visual_text_lost(item: ProcessingEvidence, result: IngestionResult) -> str 
         error = pages[0].get("error") if pages else None
         why = f" ({error})" if isinstance(error, str) and error else ""
         return f"{len(pages)} page(s) of pictures or scans could not be read{why}"
-    if item.status == "failed":
-        if is_pdf:
-            return f"pages with no text layer could not be read{detail}"
-        return f"text in the picture could not be read{detail}"
-    if item.status != "skipped":
+    if item.status not in {"failed", "skipped"}:
         return None
+    verb = "could not be read" if item.status == "failed" else "were not read"
     if is_pdf:
+        # Failed or skipped before or after looking at the pages, only pages with no text
+        # layer lose anything; a PDF with text on every page lost nothing.
         unread = _pdf_pages_unread(manifest, result)
         if unread is None:
             return f"pages without a text layer may not have been read{detail}"
-        return f"{unread} page(s) with no text layer were not read{detail}" if unread else None
+        return f"{unread} page(s) with no text layer {verb}{detail}" if unread else None
+    if item.status == "failed":
+        return f"text in the picture could not be read{detail}"
     if isinstance(reason, str) and reason.startswith("visual OCR is not applicable"):
         return None
     return f"text in the picture was not read{detail}"
