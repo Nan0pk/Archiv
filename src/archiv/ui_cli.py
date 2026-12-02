@@ -47,9 +47,11 @@ def register_ui_command(app: typer.Typer) -> Callable[..., None]:
         except ModuleNotFoundError as error:
             if error.name not in _TKINTER_MODULE_NAMES:
                 raise
+            window = "diagnostic console" if diagnostic else "desktop app"
             typer.echo(
-                "ui failed: the desktop UI dependency is unavailable; install the "
-                "python3-tkinter package to use the test console",
+                f"ui failed: the {window} needs Tk, which this Python does not have. "
+                "Install the python3-tkinter package (on Fedora: sudo dnf install "
+                "python3-tkinter). Every command still works in the terminal.",
                 err=True,
             )
             raise typer.Exit(code=1) from error

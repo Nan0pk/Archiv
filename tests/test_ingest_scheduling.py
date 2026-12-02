@@ -243,7 +243,7 @@ def _add(folder: Path, home: Path) -> list[str]:
     worker.start()
     worker.join(timeout=60)
     assert not worker.is_alive(), "the add stalled: nothing was started and nothing was running"
-    results, _index, counts = outcome[0]
+    results, _index, counts, _problems = outcome[0]
     assert counts.failed == 0
     return [r.object_sha256 for r in results]
 
@@ -292,7 +292,7 @@ def test_a_single_file_does_not_use_the_scheduler(
     tmp_path: Path, recording: dict[str, Any]
 ) -> None:
     only = _files(tmp_path / "src", {"one.txt": 100})[0]
-    results, _index, counts = user_cli._add_sources(  # pyright: ignore[reportPrivateUsage]
+    results, _index, counts, _problems = user_cli._add_sources(  # pyright: ignore[reportPrivateUsage]
         only, home=tmp_path / "home", rebuild_derived=False
     )
     assert counts.failed == 0 and len(results) == 1
@@ -342,7 +342,7 @@ def test_real_processes_run_both_lanes_record_failures_and_leave_nothing_behind(
     _files(source, {"small1.txt": 50, "small2.txt": 60, "bulky1.txt": 4000, "bulky2.txt": 5000})
     (source / "unreadable-small.txt").write_bytes(b"\xff\xfe broken \x80\x81")
     (source / "unreadable-bulky.txt").write_bytes(b"\xff\xfe " + b"broken \x80\x81 " * 200)
-    results, _index, counts = user_cli._add_sources(  # pyright: ignore[reportPrivateUsage]
+    results, _index, counts, _problems = user_cli._add_sources(  # pyright: ignore[reportPrivateUsage]
         source, home=tmp_path / "home", rebuild_derived=False
     )
     assert len(results) == 4  # the four readable files, in either lane
