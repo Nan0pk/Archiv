@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 import typer
+from rich.text import Text
 from typer.testing import CliRunner
 
 from archiv import setup_cli
@@ -406,9 +407,12 @@ def test_every_command_is_in_a_help_panel_with_everyday_use_first() -> None:
 def test_help_shows_everyday_use_before_anything_else() -> None:
     result = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "100"})
 
-    panels = [line for line in result.output.splitlines() if line.startswith("╭─")]
-    assert "Everyday use" in panels[1]  # panels[0] is the options panel
-    assert "Commands" not in "".join(panels), "a command fell outside every named panel"
+    assert result.exit_code == 0, result.output
+    # Rich can add terminal styling and draw the panels with Unicode or ASCII borders.
+    lines = Text.from_ansi(result.output).plain.splitlines()
+    titles = [line.strip(" ╭─╮+-") for line in lines]
+    command_panels = {*HELP_PANELS, "Commands"}
+    assert [title for title in titles if title in command_panels] == list(HELP_PANELS)
 
 
 def _tiny_png() -> bytes:
