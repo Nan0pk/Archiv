@@ -703,13 +703,15 @@ eight workers sat at 4.9 GB with nothing big running. Eight big files at once ne
   back. Only Linux was tried. Workers are forked, which Python 3.12 reports as deprecated when
   the parent already has threads; the older long-lived pool did the same.
 
-## `archiv status` counts a file as partly searchable when nothing was lost
+## `archiv status` counts partly searchable files differently from `archiv add`
 
-`archiv add` counts and names a file as partly searchable only when a skipped processing step
-left text unsearchable: a picture's text, PDF pages with no text layer, a recording's speech,
-or a locked archive's contents. `archiv status` still counts any file with any skipped step,
-so a PDF with text on every page, or a copy of a file already added, appears there as
-"partially searchable" although it is fully searchable.
+`archiv add` counts and names a file as partly searchable when a processing step was skipped,
+failed or stopped part-way in a way that left text unsearchable: a picture's text, PDF pages
+with no text layer, a recording's speech, or a locked archive's contents. `archiv status`
+still counts any file with any skipped step, and only skipped ones. So a PDF with text on
+every page, or a copy of a file already added, appears there as "partially searchable"
+although it is fully searchable; and a picture whose text reading failed does not appear there
+at all.
 
 `status` reads its count from the database, and telling the two apart needs each file's
 picture-reading record and, for a PDF read before Tesseract was installed, its text. Doing

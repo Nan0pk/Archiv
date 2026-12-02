@@ -115,6 +115,92 @@ def test_with_tesseract_installed_a_text_pdf_and_its_copy_are_not_flagged(
     assert reasons == {"native text is available for every PDF page"}
 
 
+def _stand_in_tesseract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail_when: str | None
+) -> None:
+    """A Tesseract that answers version and language questions, and reads a picture unless
+    `fail_when` appears in its arguments or in a page list it is given (then it crashes)."""
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tesseract = bin_dir / "tesseract"
+    tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\t"
+        "left\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t20\t20\t300\t24\t96.5\tREADABLE\n"
+    )
+    tesseract.write_text(
+        f"""#!{sys.executable}
+import sys
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("tesseract 5.5.0-test")
+    raise SystemExit(0)
+if "--list-langs" in sys.argv:
+    print("List of available languages (1):\\neng")
+    raise SystemExit(0)
+fail_when = {fail_when!r}
+seen = " ".join(sys.argv)
+for argument in sys.argv[1:]:
+    path = Path(argument)
+    if path.suffix == ".txt" and path.is_file():
+        seen += path.read_text()
+if fail_when is None or fail_when in seen:
+    sys.exit("stand-in Tesseract crashed")
+sys.stdout.write({tsv!r})
+""",
+        encoding="utf-8",
+    )
+    tesseract.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ARCHIV_OCR", "auto")
+    monkeypatch.setenv("ARCHIV_OCR_SANDBOX", "off")
+    monkeypatch.setenv("ARCHIV_OCR_LANGUAGES", "eng")
+
+
+def test_a_picture_whose_text_reading_failed_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stand_in_tesseract(tmp_path, monkeypatch, fail_when=None)
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "whiteboard.png").write_bytes(_tiny_png())
+
+    result = CliRunner().invoke(app, ["add", str(folder), "--home", str(tmp_path / "library")])
+
+    assert result.exit_code == 0, result.output
+    assert "Partially searchable (degraded): 1" in result.output
+    assert (
+        "  whiteboard.png: text in the picture could not be read "
+        "(visual OCR did not complete for any page)"
+    ) in result.output
+
+
+def test_a_scan_whose_second_page_could_not_be_read_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reportlab.pdfgen.canvas import Canvas
+
+    _stand_in_tesseract(tmp_path, monkeypatch, fail_when="page-0002")
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    canvas = Canvas(str(folder / "scan.pdf"), pagesize=(612, 792), invariant=1)
+    canvas.showPage()
+    canvas.showPage()
+    canvas.save()
+
+    result = CliRunner().invoke(
+        app, ["add", str(folder), "--home", str(tmp_path / "library"), "--json"]
+    )
+
+    payload = json.loads(result.output)
+    assert payload["ingestion_summary"]["degraded"] == 1
+    (problem,) = payload["problems"]
+    assert problem["kind"] == "partial"
+    assert problem["reason"].startswith("1 page(s) of pictures or scans could not be read (")
+
+
 def test_add_lists_problem_files_in_json(tmp_path: Path) -> None:
     folder = _folder_with_problems(tmp_path)
 

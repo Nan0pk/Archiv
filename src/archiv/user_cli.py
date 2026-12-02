@@ -129,45 +129,71 @@ def _normalized_document(result: IngestionResult) -> NormalizedDocument | None:
     return None
 
 
+def _pdf_pages_unread(manifest: dict[str, object], result: IngestionResult) -> int | None:
+    """How many PDF pages have no text layer, or None when that cannot be told."""
+
+    pages = manifest.get("pages_requiring_ocr")
+    if isinstance(pages, list):
+        return len(cast(list[object], pages))
+    # Picture reading stopped before it looked at the pages (Tesseract missing, turned off,
+    # file too large), so look now, the same way it would have.
+    document = _normalized_document(result)
+    if document is None:
+        return None
+    try:
+        return len(pdf_pages_without_text(document)[1])
+    except VisualOcrError:
+        return None
+
+
+def _visual_text_lost(item: ProcessingEvidence, result: IngestionResult) -> str | None:
+    manifest = _json_object(item.output_path)
+    reason = item.error or manifest.get("reason")
+    detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+    is_pdf = manifest.get("source_kind") == "pdf"
+    if item.status == "succeeded":
+        if manifest.get("complete") is not False:
+            return None
+        pages = [
+            cast(dict[str, object], page)
+            for page in cast(list[object], manifest.get("pages") or [])
+            if isinstance(page, dict) and cast(dict[str, object], page).get("status") == "failed"
+        ]
+        error = pages[0].get("error") if pages else None
+        why = f" ({error})" if isinstance(error, str) and error else ""
+        return f"{len(pages)} page(s) of pictures or scans could not be read{why}"
+    if item.status == "failed":
+        if is_pdf:
+            return f"pages with no text layer could not be read{detail}"
+        return f"text in the picture could not be read{detail}"
+    if item.status != "skipped":
+        return None
+    if is_pdf:
+        unread = _pdf_pages_unread(manifest, result)
+        if unread is None:
+            return f"pages without a text layer may not have been read{detail}"
+        return f"{unread} page(s) with no text layer were not read{detail}" if unread else None
+    if isinstance(reason, str) and reason.startswith("visual OCR is not applicable"):
+        return None
+    return f"text in the picture was not read{detail}"
+
+
 def _lost_text(item: ProcessingEvidence, result: IngestionResult) -> str | None:
-    """Plain words for searchable text a skipped step left out, or None when it lost none.
+    """Plain words for searchable text a processing step left out, or None when it lost none.
 
     "Skipped" covers very different things: reading pictures not needed because every PDF
     page has text, a duplicate reusing results already made, a preview image not drawn. Only
-    a skip that leaves text unsearchable makes a file "only partly searchable".
+    a step that was skipped, failed or stopped part-way in a way that leaves text
+    unsearchable makes a file "only partly searchable".
     """
 
-    if item.status != "skipped":
-        return None
     if item.processor == "archiv.visual-ocr":
-        manifest = _json_object(item.output_path)
-        reason = manifest.get("reason")
-        detail = f" ({reason})" if isinstance(reason, str) and reason else ""
-        if manifest.get("source_kind") == "pdf":
-            pages = manifest.get("pages_requiring_ocr")
-            if not isinstance(pages, list):
-                # Picture reading stopped before it looked at the pages (Tesseract missing,
-                # turned off, file too large), so look now, the same way it would have.
-                document = _normalized_document(result)
-                try:
-                    _count, pages = pdf_pages_without_text(document) if document else (0, None)
-                except VisualOcrError:
-                    pages = None
-                if pages is None:
-                    return f"pages without a text layer may not have been read{detail}"
-            if not pages:
-                return None
-            return (
-                f"{len(cast(list[object], pages))} page(s) with no text layer were not read{detail}"
-            )
-        if isinstance(reason, str) and reason.startswith("visual OCR is not applicable"):
-            return None
-        return f"text in the picture was not read{detail}"
-    if item.processor == "archiv.transcription":
-        reason = _json_object(item.output_path).get("reason")
+        return _visual_text_lost(item, result)
+    if item.processor == "archiv.transcription" and item.status in {"skipped", "failed"}:
+        reason = item.error or _json_object(item.output_path).get("reason")
         detail = f" ({reason})" if isinstance(reason, str) and reason else ""
         return f"the speech in the recording was not transcribed{detail}"
-    if item.processor == "archiv.archive-extract":
+    if item.processor == "archiv.archive-extract" and item.status == "skipped":
         return "the files inside were not read" + (f" ({item.error})" if item.error else "")
     # A duplicate reusing earlier results, or a preview image not drawn: no text is lost.
     return None

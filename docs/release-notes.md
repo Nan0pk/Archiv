@@ -46,10 +46,11 @@
   with no text layer, a recording's speech, a locked archive's contents), with the reason, such
   as Tesseract not being installed. Before, it gave only counts. More than ten of one kind are
   summed up by file type; `--json` lists every one.
-- `archiv add` counts a file as partly searchable only when text was really left out. A PDF
-  with text on every page, and a copy of a file already added, used to be counted too, because
-  a processing step had been skipped although nothing was lost. `archiv status` still counts
-  them; see `docs/known-issues.md`.
+- `archiv add` counts a file as partly searchable exactly when text was left out: a step was
+  skipped, failed or stopped part-way in a way that left text unsearchable. A PDF with text on
+  every page, and a copy of a file already added, used to be counted although nothing was
+  lost; a picture whose text reading failed used to be counted as fully searchable. `archiv
+  status` still counts the old way; see `docs/known-issues.md`.
 - A damaged PDF no longer prints a bare library warning such as `EOF marker not found` before
   Archiv's own output.
 - Running `archiv setup` again no longer says "No documents added yet" when the library
