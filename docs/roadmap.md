@@ -143,6 +143,7 @@ the user-oriented document-library application now launched by `archiv ui`.
 - `archiv memory`: a model-free web of things with cited answers through a model command the user names;
 - large-collection ingest speed and memory fixes; damaged `.ppt` files read through sandboxed LibreOffice;
 - deferred to after this release: audio and video (S19 to S23) and faces (S24 to S27), by the owner's decision 13.
+- audio then waits on one more gate: a real-model trial on the owner's own documents (S18B, decision 12), defined in `docs/plan/steps/S18B.md` and run by the owner.
 
 ## Evidence-derived next work
 
