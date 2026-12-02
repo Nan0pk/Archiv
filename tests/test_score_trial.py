@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 from argparse import Namespace
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -415,7 +415,7 @@ def test_check_passes_only_a_well_formed_go_result(tmp_path: Path) -> None:
         ({"counts_as_beta_trial_evidence": True}, "counts_as_beta_trial_evidence must be"),
         ({"questions_asked": ["What is in my will?"]}, "fields that do not belong"),
         ({"runtime": "a cloud service"}, "runtime must be one of"),
-        ({"checks": []}, "checks must be a non-empty list"),
+        ({"checks": []}, "checks must be exactly the tool's checks"),
     ],
 )
 def test_check_refuses_a_tampered_or_malformed_result(
@@ -428,6 +428,90 @@ def test_check_refuses_a_tampered_or_malformed_result(
 
     assert status == 2
     assert problem in message
+
+
+def _claim_go(record: dict[str, Any]) -> None:
+    record["verdict"] = "go"
+    record["verdict_meaning"] = score_trial.VERDICT_MEANINGS["go"]
+
+
+def _flip_every_check_to_passed(record: dict[str, Any]) -> None:
+    for row in record["checks"]:
+        row["passed"] = True
+    _claim_go(record)
+
+
+def _drop_the_originals_check(record: dict[str, Any]) -> None:
+    record["checks"] = [
+        row for row in record["checks"] if row["check"] != "original files unchanged"
+    ]
+    _claim_go(record)
+
+
+def _blank_every_field(record: dict[str, Any]) -> None:
+    fixed = {"schema_version", "step", "trial", "counts_as_beta_trial_evidence"}
+    for key in list(record):
+        if key not in fixed:
+            record[key] = None
+    record["checks"] = [
+        {"role": "enough-evidence", "passed": True},
+        {"role": "pass-bar", "passed": True},
+    ]
+    _claim_go(record)
+
+
+def _lower_the_bar(record: dict[str, Any]) -> None:
+    row = next(r for r in record["checks"] if r["check"] == "share of answers scored 4 or 5")
+    row["required"] = 0.1
+    row["passed"] = True
+    _claim_go(record)
+
+
+def _inflate_the_question_count(record: dict[str, Any]) -> None:
+    record["questions"]["total"] = 300
+
+
+def _disagree_with_the_counts(record: dict[str, Any]) -> None:
+    record["questions"]["answerable"] = 284
+    record["questions"]["total"] = 290
+    record["archiv_results"]["answered"] = 290
+
+
+@pytest.mark.parametrize(
+    ("tamper", "problem"),
+    [
+        (_flip_every_check_to_passed, "passed does not follow from what it measured"),
+        (_drop_the_originals_check, "checks must be exactly the tool's checks"),
+        (_blank_every_field, "checks must be exactly the tool's checks"),
+        (_lower_the_bar, "must require 0.7, the tool's bar"),
+        (_inflate_the_question_count, "questions.total is not the sum"),
+        (_disagree_with_the_counts, "'questions asked' disagrees with the counts"),
+    ],
+)
+def test_check_refuses_an_edited_fix_first_result(
+    tmp_path: Path, tamper: Callable[[dict[str, Any]], None], problem: str
+) -> None:
+    record = _record(_scored_run(tmp_path, useful_low=20))
+    assert record["verdict"] == "fix-first"
+    assert score_trial.record_problems(record) == []
+    tamper(record)
+
+    status, message = score_trial.check_record(_write(tmp_path / "result.json", record))
+
+    assert status == 2
+    assert problem in message
+
+
+def test_blank_result_lists_every_problem(tmp_path: Path) -> None:
+    record = _record(_scored_run(tmp_path))
+    _blank_every_field(record)
+
+    problems = score_trial.record_problems(record)
+
+    assert any("corpus_band" in problem for problem in problems)
+    assert any("recorded_on" in problem for problem in problems)
+    assert any("sanitized_summary_sha256" in problem for problem in problems)
+    assert any(problem.startswith("questions must hold") for problem in problems)
 
 
 def test_check_runs_without_archiv_installed(tmp_path: Path) -> None:

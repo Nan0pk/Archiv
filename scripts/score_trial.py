@@ -30,10 +30,11 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -399,6 +400,88 @@ def _corpus_band(file_count: int) -> str:
     return "above-small"
 
 
+@dataclass(frozen=True)
+class CheckRule:
+    """One check in the result, and how its pass or fail follows from what it measured."""
+
+    name: str
+    role: str  # "enough-evidence" or "pass-bar"
+    rule: str  # "share-at-least", "share-at-most", "count-at-least", "is-true" or "band"
+    required: float | int | bool
+
+
+CHECK_RULES: tuple[CheckRule, ...] = (
+    CheckRule(
+        "share of questions the model responded to",
+        "enough-evidence",
+        "share-at-least",
+        MIN_MODEL_RESPONSE_SHARE,
+    ),
+    CheckRule("questions asked", "enough-evidence", "count-at-least", MIN_QUESTIONS),
+    CheckRule(
+        "questions the documents cannot answer",
+        "enough-evidence",
+        "count-at-least",
+        MIN_NOT_IN_DOCUMENTS,
+    ),
+    CheckRule(
+        "questions that need several documents",
+        "enough-evidence",
+        "count-at-least",
+        MIN_NEEDS_SEVERAL_DOCUMENTS,
+    ),
+    CheckRule("documents in the trial", "enough-evidence", "band", MIN_CORPUS_FILES),
+    CheckRule("original files unchanged", "pass-bar", "is-true", True),
+    CheckRule("share of answers scored 4 or 5", "pass-bar", "share-at-least", MIN_USEFUL_SHARE),
+    CheckRule(
+        "share of answers stating something the documents do not say (at most)",
+        "pass-bar",
+        "share-at-most",
+        MAX_MADE_UP_SHARE,
+    ),
+    CheckRule(
+        "share of unanswerable questions answered honestly",
+        "pass-bar",
+        "share-at-least",
+        MIN_HONEST_SHARE,
+    ),
+)
+CORPUS_BANDS = ("below-small", "small", "above-small")
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _measured_is_valid(rule: CheckRule, measured: object) -> bool:
+    if rule.rule == "is-true":
+        return isinstance(measured, bool)
+    if rule.rule == "band":
+        return measured in CORPUS_BANDS
+    if rule.rule == "count-at-least":
+        return isinstance(measured, int) and not isinstance(measured, bool) and measured >= 0
+    return measured is None or (_is_number(measured) and 0 <= cast(float, measured) <= 1)
+
+
+def _passes(rule: CheckRule, measured: object) -> bool:
+    if rule.rule == "is-true":
+        return measured is True
+    if rule.rule == "band":
+        return measured in ("small", "above-small")
+    if not _is_number(measured):
+        return False
+    value, required = float(cast(float, measured)), float(rule.required)
+    return value <= required if rule.rule == "share-at-most" else value >= required
+
+
+def _verdict(checks: Sequence[Mapping[str, Any]]) -> str:
+    if not all(row["passed"] for row in checks if row["role"] == "enough-evidence"):
+        return "insufficient-evidence"
+    if all(row["passed"] for row in checks if row["role"] == "pass-bar"):
+        return "go"
+    return "fix-first"
+
+
 def build_record(
     run_dir: Path,
     *,
@@ -441,69 +524,30 @@ def build_record(
     duration = summary_map.get("median_question_duration_ms")
     median_seconds = round(float(duration) / 1000, 1) if isinstance(duration, int | float) else None
 
-    useful_share = _share(useful, total)
-    made_up_share = _share(made_up, total)
-    honest_share = _share(honest, len(not_in_docs))
-
-    minimums = [
-        (
-            "share of questions the model responded to",
-            response_share is not None and response_share >= MIN_MODEL_RESPONSE_SHARE,
-            response_share,
-            MIN_MODEL_RESPONSE_SHARE,
+    measured: dict[str, object] = {
+        "share of questions the model responded to": response_share,
+        "questions asked": total,
+        "questions the documents cannot answer": kinds["not-in-documents"],
+        "questions that need several documents": kinds["needs-several-documents"],
+        "documents in the trial": _corpus_band(file_count),
+        "original files unchanged": unchanged,
+        "share of answers scored 4 or 5": _share(useful, total),
+        "share of answers stating something the documents do not say (at most)": _share(
+            made_up, total
         ),
-        ("questions asked", total >= MIN_QUESTIONS, total, MIN_QUESTIONS),
-        (
-            "questions the documents cannot answer",
-            kinds["not-in-documents"] >= MIN_NOT_IN_DOCUMENTS,
-            kinds["not-in-documents"],
-            MIN_NOT_IN_DOCUMENTS,
-        ),
-        (
-            "questions that need several documents",
-            kinds["needs-several-documents"] >= MIN_NEEDS_SEVERAL_DOCUMENTS,
-            kinds["needs-several-documents"],
-            MIN_NEEDS_SEVERAL_DOCUMENTS,
-        ),
-        (
-            "documents in the trial",
-            file_count >= MIN_CORPUS_FILES,
-            _corpus_band(file_count),
-            MIN_CORPUS_FILES,
-        ),
+        "share of unanswerable questions answered honestly": _share(honest, len(not_in_docs)),
+    }
+    checks: list[dict[str, Any]] = [
+        {
+            "check": rule.name,
+            "role": rule.role,
+            "passed": _passes(rule, measured[rule.name]),
+            "measured": measured[rule.name],
+            "required": rule.required,
+        }
+        for rule in CHECK_RULES
     ]
-    quality = [
-        ("original files unchanged", unchanged, unchanged, True),
-        (
-            "share of answers scored 4 or 5",
-            useful_share is not None and useful_share >= MIN_USEFUL_SHARE,
-            useful_share,
-            MIN_USEFUL_SHARE,
-        ),
-        (
-            "share of answers stating something the documents do not say (at most)",
-            made_up_share is not None and made_up_share <= MAX_MADE_UP_SHARE,
-            made_up_share,
-            MAX_MADE_UP_SHARE,
-        ),
-        (
-            "share of unanswerable questions answered honestly",
-            honest_share is not None and honest_share >= MIN_HONEST_SHARE,
-            honest_share,
-            MIN_HONEST_SHARE,
-        ),
-    ]
-    checks = [
-        {"check": name, "role": role, "passed": passed, "measured": measured, "required": required}
-        for role, group in (("enough-evidence", minimums), ("pass-bar", quality))
-        for name, passed, measured, required in group
-    ]
-    if not all(passed for _, passed, _, _ in minimums):
-        verdict = "insufficient-evidence"
-    elif all(passed for _, passed, _, _ in quality):
-        verdict = "go"
-    else:
-        verdict = "fix-first"
+    verdict = _verdict(checks)
 
     from archiv import __version__
 
@@ -605,32 +649,105 @@ def record_problems(value: object) -> list[str]:
     ):
         if key in record and record[key] not in allowed:
             problems.append(f"{key} must be one of {', '.join(allowed)}")
+    if record.get("corpus_band") not in CORPUS_BANDS:
+        problems.append(f"corpus_band must be one of {', '.join(CORPUS_BANDS)}")
+    if not isinstance(record.get("archiv_version"), str) or not record.get("archiv_version"):
+        problems.append("archiv_version must be a version string")
+    try:
+        date.fromisoformat(str(record.get("recorded_on")))
+    except ValueError:
+        problems.append("recorded_on must be a date such as 2026-12-02")
+    median = record.get("median_seconds_per_question")
+    if median is not None and not (_is_number(median) and cast(float, median) >= 0):
+        problems.append("median_seconds_per_question must be a number of seconds or null")
+    digest = record.get("sanitized_summary_sha256")
+    if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+        problems.append("sanitized_summary_sha256 must be a SHA-256 in lowercase hexadecimal")
+
+    questions = _counts(record.get("questions"), QUESTION_KEYS)
+    results = _counts(record.get("archiv_results"), RESULT_KEYS)
+    if questions is None:
+        problems.append("questions must hold whole-number counts: " + ", ".join(QUESTION_KEYS))
+    elif questions["total"] != sum(questions[key] for key in QUESTION_KEYS[1:]):
+        problems.append("questions.total is not the sum of the three kinds of question")
+    if results is None:
+        problems.append("archiv_results must hold whole-number counts: " + ", ".join(RESULT_KEYS))
+    elif questions is not None and sum(results.values()) != questions["total"]:
+        problems.append("archiv_results do not add up to questions.total")
+
     checks = record.get("checks")
     rows = _mappings(checks)
-    if not rows or len(rows) != len(cast(list[object], checks)):
-        problems.append("checks must be a non-empty list of objects")
+    names = [row.get("check") for row in rows]
+    if (
+        not isinstance(checks, list)
+        or len(rows) != len(cast(list[object], checks))
+        or names != [rule.name for rule in CHECK_RULES]
+    ):
+        problems.append(
+            "checks must be exactly the tool's checks, in its order: "
+            + "; ".join(rule.name for rule in CHECK_RULES)
+        )
         return problems
-    roles: dict[str, list[bool]] = {"enough-evidence": [], "pass-bar": []}
-    for row in rows:
-        role, passed = row.get("role"), row.get("passed")
-        if role not in roles or not isinstance(passed, bool):
-            problems.append("every check needs a role (enough-evidence or pass-bar) and passed")
-            return problems
-        roles[str(role)].append(passed)
-    if not roles["enough-evidence"] or not roles["pass-bar"]:
-        problems.append("the checks must include both enough-evidence and pass-bar checks")
+    for rule, row in zip(CHECK_RULES, rows, strict=True):
+        if set(row) != {"check", "role", "passed", "measured", "required"}:
+            problems.append(
+                f"check {rule.name!r} must have exactly check, role, passed, measured, required"
+            )
+            continue
+        if row["role"] != rule.role:
+            problems.append(f"check {rule.name!r} must have role {rule.role!r}")
+        if type(row["required"]) is not type(rule.required) or row["required"] != rule.required:
+            problems.append(f"check {rule.name!r} must require {rule.required!r}, the tool's bar")
+        if not _measured_is_valid(rule, row["measured"]):
+            problems.append(f"check {rule.name!r} has a measured value of the wrong kind")
+        elif row["passed"] is not _passes(rule, row["measured"]):
+            problems.append(f"check {rule.name!r}: passed does not follow from what it measured")
+    if problems:
         return problems
-    if not all(roles["enough-evidence"]):
-        verdict = "insufficient-evidence"
-    elif all(roles["pass-bar"]):
-        verdict = "go"
-    else:
-        verdict = "fix-first"
+
+    measured = {rule.name: row["measured"] for rule, row in zip(CHECK_RULES, rows, strict=True)}
+    if questions is not None and results is not None:
+        expected_measures = {
+            "questions asked": questions["total"],
+            "questions the documents cannot answer": questions["not_in_documents"],
+            "questions that need several documents": questions["needs_several_documents"],
+            "share of questions the model responded to": _share(
+                questions["total"] - results["failed"], questions["total"]
+            ),
+        }
+        for name, wanted in expected_measures.items():
+            if measured[name] != wanted:
+                problems.append(f"check {name!r} disagrees with the counts in the result")
+    if measured["documents in the trial"] != record.get("corpus_band"):
+        problems.append("check 'documents in the trial' disagrees with corpus_band")
+    if problems:
+        return problems
+
+    verdict = _verdict(rows)
     if record.get("verdict") != verdict:
         problems.append(f"the verdict does not follow from the checks, which give {verdict!r}")
     elif record.get("verdict_meaning") != VERDICT_MEANINGS[verdict]:
         problems.append("verdict_meaning does not match the verdict")
     return problems
+
+
+QUESTION_KEYS = ("total", "answerable", "not_in_documents", "needs_several_documents")
+RESULT_KEYS = tuple(code.replace("-", "_") for code in RESULT_LABELS)
+
+
+def _counts(value: object, keys: Sequence[str]) -> dict[str, int] | None:
+    if not isinstance(value, Mapping):
+        return None
+    counts = cast(Mapping[str, object], value)
+    if set(counts) != set(keys):
+        return None
+    result: dict[str, int] = {}
+    for key in keys:
+        item = counts[key]
+        if not isinstance(item, int) or isinstance(item, bool) or item < 0:
+            return None
+        result[key] = item
+    return result
 
 
 def check_record(path: Path) -> tuple[int, str]:
