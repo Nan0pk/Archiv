@@ -45,6 +45,14 @@ Private processing is disabled unless the operator explicitly passes `--local-on
 
 A real model is used only when both an explicit loopback endpoint and model name are supplied. The harness does not autodetect, download, or silently select a provider.
 
+## Scoring a private run
+
+`scripts/score_trial.py` turns a private run that used a model into a spreadsheet a person
+scores (`sheet`), then into a result that is safe to share (`record`): counts, shares and a
+verdict, with no question, answer, file name or path. It is the tool for the real-model trial
+in [`plan/steps/S18B.md`](plan/steps/S18B.md), which says how to run it and what counts as a
+pass.
+
 ## Report inspection
 
 The `Field trial` workflow renders the public report and uploads the DOCX, PDF, and page images. Structural validation remains independent of visual inspection. A release report is not accepted until the rendered pages are inspected for blank pages, clipping, overflow, unreadable tables, misplaced appendices, and leaked private data.
