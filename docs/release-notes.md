@@ -39,6 +39,13 @@
   from the command line opens straight to the library; the "Sources" page, which promised an
   action the app did not have, is gone.
 
+### PDF reading
+
+- pypdf is updated from 7.0.0 to 7.1.1. Some PDFs store bookmark titles and comments as UTF-8
+  text; these now read correctly (`Café résumé`) instead of garbled (`ï»¿CafÃ© rÃ©sumÃ©`).
+  Text derived from such files therefore changes after `rebuild-derived`, and saved answers
+  citing it may then stop validating.
+
 ## 0.1.0a7 (release candidate, 2026-11-18)
 
 An alpha release candidate. Beta readiness still needs the owner-run trials and the
