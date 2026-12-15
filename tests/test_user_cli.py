@@ -209,11 +209,13 @@ def test_status_does_not_flag_a_fully_extracted_file_as_degraded(tmp_path: Path)
     assert json.loads(status.output)["ingestions"]["degraded"] == 0
 
 
-def test_add_still_flags_a_native_text_pdf_as_degraded(tmp_path: Path) -> None:
-    """Pins a known remaining gap: OCR is correctly skipped as unneeded, but the
-    per-ingestion "skipped" signal does not yet distinguish that from a real gap in
-    coverage, so a fully-searchable native-text PDF is still counted "degraded".
-    Not fixed here -- see the tracker item on what "skipped" conflates.
+def test_add_does_not_flag_a_native_text_pdf_as_degraded(tmp_path: Path) -> None:
+    """Picture reading is skipped here (turned off in tests), but every page has a text
+    layer, so nothing searchable is lost and `add` does not count the file as degraded.
+
+    `status` still counts any skipped step as degraded; that remaining gap (tracker item 10
+    in docs/field-notes-2026-08-28-real-world-corpus-third-run.md, and
+    docs/known-issues.md) is pinned here so it stays visible until it is fixed.
     """
 
     from format_matrix_support import build_pdf
@@ -225,13 +227,14 @@ def test_add_still_flags_a_native_text_pdf_as_degraded(tmp_path: Path) -> None:
     home = tmp_path / "home"
     added = runner.invoke(app, ["add", str(vault), "--home", str(home), "--json"])
     assert added.exit_code == 0, added.output
-    assert json.loads(added.output)["ingestion_summary"]["degraded"] == 1
+    assert json.loads(added.output)["ingestion_summary"]["degraded"] == 0
+    status = runner.invoke(app, ["status", "--home", str(home), "--json"])
+    assert json.loads(status.output)["ingestions"]["degraded"] == 1
 
 
-def test_add_still_flags_a_duplicate_as_degraded(tmp_path: Path) -> None:
-    """Pins the same known gap for reuse: a duplicate's derived data is reused rather
-    than recomputed (archiv.derive status="skipped" in reuse_derived), which is a
-    reuse-efficiency skip, not lost content -- also not distinguished yet.
+def test_add_does_not_flag_a_duplicate_as_degraded(tmp_path: Path) -> None:
+    """A duplicate reuses the derived data already made (archiv.derive "skipped"): nothing
+    is lost, so `add` does not count it as degraded. `status` still does (see above).
     """
 
     from format_matrix_support import build_xlsx
@@ -247,4 +250,7 @@ def test_add_still_flags_a_duplicate_as_degraded(tmp_path: Path) -> None:
     assert added.exit_code == 0, added.output
     payload_json = json.loads(added.output)
     assert payload_json["duplicates"] == 1
-    assert payload_json["ingestion_summary"]["degraded"] == 1
+    assert payload_json["ingestion_summary"]["degraded"] == 0
+    assert payload_json["problems"] == []
+    status = runner.invoke(app, ["status", "--home", str(home), "--json"])
+    assert json.loads(status.output)["ingestions"]["degraded"] == 1

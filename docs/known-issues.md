@@ -703,6 +703,24 @@ eight workers sat at 4.9 GB with nothing big running. Eight big files at once ne
   back. Only Linux was tried. Workers are forked, which Python 3.12 reports as deprecated when
   the parent already has threads; the older long-lived pool did the same.
 
+## `archiv status` counts partly searchable files differently from `archiv add`
+
+`archiv add` counts and names a file as partly searchable when a processing step was skipped,
+failed or stopped part-way in a way that left text unsearchable: a picture's text, PDF pages
+with no text layer, a recording's speech, or a locked archive's contents. `archiv status`
+still counts any file with any skipped step, and only skipped ones. So a PDF with text on
+every page, or a copy of a file already added, appears there as "partially searchable"
+although it is fully searchable; and a picture whose text reading failed does not appear there
+at all.
+
+`status` reads its count from the database, and telling the two apart needs each file's
+picture-reading record and, for a PDF read before Tesseract was installed, its text. Doing
+that on every `status` run would be slow on a large library. The fix is to store whether text
+was lost when the file is added. This is tracker item 10 in
+`docs/field-notes-2026-08-28-real-world-corpus-third-run.md`;
+`tests/test_user_cli.py::test_add_does_not_flag_a_native_text_pdf_as_degraded` pins the
+remaining `status` count so the gap stays visible.
+
 ## Arabic-script text in PDFs is stored mirror-spelled, so it cannot be found by typing ordinary letters
 
 The pipeline reads PDF text with `pdfplumber` (which uses `pdfminer.six`; the optional `pdf`

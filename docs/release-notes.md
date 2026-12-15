@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### First-run setup
+
+- New `archiv setup` asks where to keep the library, which documents to add, and which AI
+  model to use, then configures itself. It lists every model offered by Ollama, LM Studio and
+  llama.cpp servers on this computer (llama.cpp's port 8080 is new), accepts a server address
+  typed by hand, and asks the chosen model one tiny question before calling it ready. For a
+  bare `.gguf` file it shows how to serve it; Archiv still never downloads or starts a model.
+  The installer now ends by pointing at it.
+- The library location chosen in setup or the desktop app is remembered for every later
+  command. Before, the desktop app forgot a non-default location at the next launch and
+  started first-run again. A remembered folder that has gone missing stops with a plain
+  message instead of quietly starting an empty library elsewhere.
+- The desktop app's first-run page and Settings now have a model chooser with "Look again",
+  manual entry, and model-file guidance. Before, it offered only the first model of the first
+  server it found, and nothing at all when none was running.
+
 ### Sandboxing
 
 - SVG rendering (`resvg`), which had no sandbox at all, now runs inside the same sandbox as
@@ -22,6 +38,37 @@
   the status line spans the window; an archive built
   from the command line opens straight to the library; the "Sources" page, which promised an
   action the app did not have, is gone.
+
+### First-run messages
+
+- `archiv add` names every file it did not add, or added only in part, and says why: damaged,
+  a kind of file Archiv does not read, or text it could not search (a picture's text, PDF pages
+  with no text layer, a recording's speech, a locked archive's contents), with the reason, such
+  as Tesseract not being installed. Before, it gave only counts. More than ten of one kind are
+  summed up by file type; `--json` lists every one.
+- `archiv add` counts a file as partly searchable exactly when text was left out: a step was
+  skipped, failed or stopped part-way in a way that left text unsearchable. A PDF with text on
+  every page, and a copy of a file already added, used to be counted although nothing was
+  lost; a picture whose text reading failed used to be counted as fully searchable. `archiv
+  status` still counts the old way; see `docs/known-issues.md`.
+- A damaged PDF no longer prints a bare library warning such as `EOF marker not found` before
+  Archiv's own output.
+- Running `archiv setup` again no longer says "No documents added yet" when the library
+  already holds documents; it says how many it holds. When files could not be added, it
+  points at the list `add` printed instead of at `archiv status`, which does not list them.
+- `archiv status` names the model and where it runs (`llama3.2:3b on this computer`) instead
+  of the internal adapter name.
+- `archiv` and `archiv --help` group the commands the way the README does, everyday use
+  first.
+- Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
+  instead of naming the maintainers' test console.
+
+### PDF reading
+
+- pypdf is updated from 7.0.0 to 7.1.1. Some PDFs store bookmark titles and comments as UTF-8
+  text; these now read correctly (`Café résumé`) instead of garbled (`ï»¿CafÃ© rÃ©sumÃ©`).
+  Text derived from such files therefore changes after `rebuild-derived`, and saved answers
+  citing it may then stop validating.
 
 ## 0.1.0a7 (release candidate, 2026-11-18)
 

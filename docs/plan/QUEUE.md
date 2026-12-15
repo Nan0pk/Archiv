@@ -74,7 +74,8 @@ Recordings from phones and dictaphones are ingested and transcribed with timesta
 
 | Step | Work | Depends on | Detail |
 |---|---|---|---|
-| **S19** | Audio formats catalogued with signature checks and a declared media budget | `S00` | [**stub**](steps/S19.md) |
+| **S18B** | A real-model trial on the owner's own documents, before audio | `S18A` | [**full**](steps/S18B.md) |
+| **S19** | Audio formats catalogued with signature checks and a declared media budget | `S18B` | [**stub**](steps/S19.md) |
 | **S20** | Local transcription with timestamp locators, skipping cleanly when absent | `S19` | [**stub**](steps/S20.md) |
 | **S21** | Measured word error rate per language on generated fixtures | `S20` | [**stub**](steps/S21.md) |
 | **S22** | Video container metadata and audio-track extraction | `S20` | [**stub**](steps/S22.md) |

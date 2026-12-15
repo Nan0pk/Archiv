@@ -62,7 +62,7 @@ def _make_rich_metadata_pdf() -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(width=500, height=500)
     # Add outline / bookmark
-    writer.add_outline_item("Executive Summary", 0)
+    writer.add_outline_item(title="Executive Summary", page_number=0)
     # Add annotation comment
     annot = Text(rect=(50, 50, 150, 150), text="Reviewer Note: Verification passed")
     writer.add_annotation(0, annot)

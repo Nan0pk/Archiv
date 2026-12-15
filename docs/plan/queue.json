@@ -601,13 +601,29 @@
       }
     },
     {
+      "id": "S18B",
+      "phase": "D",
+      "title": "A real-model trial on the owner's own documents, before audio",
+      "doc": "docs/plan/steps/S18B.md",
+      "detail": "full",
+      "depends_on": [
+        "S18A"
+      ],
+      "acceptance": {
+        "kind": "command",
+        "targets": [
+          "python scripts/score_trial.py check docs/plan/decisions/S18B-real-model-trial.json"
+        ]
+      }
+    },
+    {
       "id": "S19",
       "phase": "D",
       "title": "Audio formats catalogued with signature checks and a declared media budget",
       "doc": "docs/plan/steps/S19.md",
       "detail": "stub",
       "depends_on": [
-        "S00"
+        "S18B"
       ],
       "acceptance": {
         "kind": "pytest",

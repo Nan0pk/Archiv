@@ -6,12 +6,13 @@ import functools
 import json
 import multiprocessing
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, cast
 from uuid import uuid4
@@ -42,7 +43,7 @@ from archiv.ingestion import (
 from archiv.ingestion.formats import UnsupportedFormatError, suffix_for
 from archiv.ingestion.ledger import now_iso, record_processing
 from archiv.ingestion.summary import IngestionCounts, write_summary
-from archiv.ingestion.visual_ocr import run_visual_ocr
+from archiv.ingestion.visual_ocr import VisualOcrError, pdf_pages_without_text, run_visual_ocr
 from archiv.model_adapter import ModelConfig, load_model_config
 from archiv.search import rebuild_search_index, search_documents, update_search_index
 from archiv.search.index import search_index_path
@@ -73,12 +74,136 @@ def _is_supported_path(path: Path) -> bool:
         return False
 
 
-def _candidates(source: Path) -> tuple[list[Path], int]:
+def _candidates(source: Path) -> tuple[list[Path], list[Path]]:
+    """Split a folder into files Archiv reads and files whose kind it does not read."""
+
     if source.is_file():
-        return [source], 0
+        return [source], []
     files = sorted(path for path in source.rglob("*") if path.is_file())
     supported = [path for path in files if _is_supported_path(path)]
-    return supported, len(files) - len(supported)
+    return supported, [path for path in files if not _is_supported_path(path)]
+
+
+@dataclass(frozen=True)
+class AddProblem:
+    """One file from an `add` that was not added, or was added but only in part."""
+
+    path: Path
+    kind: str  # "unsupported", "unreadable" or "partial"
+    reason: str
+
+
+_ERROR_NAME_PREFIX = re.compile(r"^(?:[A-Za-z_.]*(?:Error|Exception): )+")
+
+
+def _error_reason(error: Exception) -> str:
+    """The error's own message, without the programming names of the errors that carried it."""
+
+    text = _ERROR_NAME_PREFIX.sub("", str(error).strip())
+    return text or type(error).__name__
+
+
+def _unsupported_reason(path: Path) -> str:
+    suffix = path.suffix.casefold()
+    return f"Archiv does not read {suffix} files" if suffix else "the file has no extension"
+
+
+def _json_object(path: str | None) -> dict[str, object]:
+    if path is None:
+        return {}
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _normalized_document(result: IngestionResult) -> NormalizedDocument | None:
+    for item in result.processing:
+        if item.output_kind in {"normalized-document", "derived-existing"} and item.output_path:
+            try:
+                text = Path(item.output_path).read_text(encoding="utf-8")
+                return NormalizedDocument.model_validate_json(text)
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def _pdf_pages_unread(manifest: dict[str, object], result: IngestionResult) -> int | None:
+    """How many PDF pages have no text layer, or None when that cannot be told."""
+
+    pages = manifest.get("pages_requiring_ocr")
+    if isinstance(pages, list):
+        return len(cast(list[object], pages))
+    # Picture reading stopped before it looked at the pages (Tesseract missing, turned off,
+    # file too large), so look now, the same way it would have.
+    document = _normalized_document(result)
+    if document is None:
+        return None
+    try:
+        return len(pdf_pages_without_text(document)[1])
+    except VisualOcrError:
+        return None
+
+
+def _visual_text_lost(item: ProcessingEvidence, result: IngestionResult) -> str | None:
+    manifest = _json_object(item.output_path)
+    reason = item.error or manifest.get("reason")
+    detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+    is_pdf = manifest.get("source_kind") == "pdf"
+    if item.status == "succeeded":
+        if manifest.get("complete") is not False:
+            return None
+        pages = [
+            cast(dict[str, object], page)
+            for page in cast(list[object], manifest.get("pages") or [])
+            if isinstance(page, dict) and cast(dict[str, object], page).get("status") == "failed"
+        ]
+        error = pages[0].get("error") if pages else None
+        why = f" ({error})" if isinstance(error, str) and error else ""
+        return f"{len(pages)} page(s) of pictures or scans could not be read{why}"
+    if item.status not in {"failed", "skipped"}:
+        return None
+    verb = "could not be read" if item.status == "failed" else "were not read"
+    if is_pdf:
+        # Failed or skipped before or after looking at the pages, only pages with no text
+        # layer lose anything; a PDF with text on every page lost nothing.
+        unread = _pdf_pages_unread(manifest, result)
+        if unread is None:
+            return f"pages without a text layer may not have been read{detail}"
+        return f"{unread} page(s) with no text layer {verb}{detail}" if unread else None
+    if item.status == "failed":
+        return f"text in the picture could not be read{detail}"
+    if isinstance(reason, str) and reason.startswith("visual OCR is not applicable"):
+        return None
+    return f"text in the picture was not read{detail}"
+
+
+def _lost_text(item: ProcessingEvidence, result: IngestionResult) -> str | None:
+    """Plain words for searchable text a processing step left out, or None when it lost none.
+
+    "Skipped" covers very different things: reading pictures not needed because every PDF
+    page has text, a duplicate reusing results already made, a preview image not drawn. Only
+    a step that was skipped, failed or stopped part-way in a way that leaves text
+    unsearchable makes a file "only partly searchable".
+    """
+
+    if item.processor == "archiv.visual-ocr":
+        return _visual_text_lost(item, result)
+    if item.processor == "archiv.transcription" and item.status in {"skipped", "failed"}:
+        reason = item.error or _json_object(item.output_path).get("reason")
+        detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+        return f"the speech in the recording was not transcribed{detail}"
+    if item.processor == "archiv.archive-extract" and item.status == "skipped":
+        return "the files inside were not read" + (f" ({item.error})" if item.error else "")
+    # A duplicate reusing earlier results, or a preview image not drawn: no text is lost.
+    return None
+
+
+def _partial_reason(result: IngestionResult) -> str:
+    """Why an added file is only partly searchable, or "" when nothing searchable was lost."""
+
+    return "; ".join(lost for item in result.processing if (lost := _lost_text(item, result)))
 
 
 def _prepare_candidate_task(
@@ -104,8 +229,10 @@ def _add_sources(
     home: Path | None,
     rebuild_derived: bool,
     full_index: bool = False,
-) -> tuple[list[IngestionResult], SearchIndexBuild | None, IngestionCounts]:
-    candidates, rejected = _candidates(source)
+) -> tuple[list[IngestionResult], SearchIndexBuild | None, IngestionCounts, list[AddProblem]]:
+    candidates, unsupported = _candidates(source)
+    rejected = len(unsupported)
+    problems = [AddProblem(path, "unsupported", _unsupported_reason(path)) for path in unsupported]
     layout = ArchivLayout.resolve(home)
     layout.ensure()
     database = ArchivDatabase(layout.database)
@@ -120,13 +247,16 @@ def _add_sources(
             try:
                 result = ingest_file(active, home=home, rebuild_derived=rebuild_derived)
                 results.append(result)
-                processor_skipped = any(item.status == "skipped" for item in result.processing)
-                skipped += processor_skipped
-                degraded += processor_skipped
-            except UnsupportedFormatError:
+                skipped += any(item.status == "skipped" for item in result.processing)
+                if lost := _partial_reason(result):
+                    degraded += 1
+                    problems.append(AddProblem(active, "partial", lost))
+            except UnsupportedFormatError as error:
                 rejected += 1
-            except (OSError, RuntimeError, ValueError):
+                problems.append(AddProblem(active, "unsupported", _error_reason(error)))
+            except (OSError, RuntimeError, ValueError) as error:
                 failed += 1
+                problems.append(AddProblem(active, "unreadable", _error_reason(error)))
     else:
         num_workers = min(os.cpu_count() or 4, 8, len(candidates))
         candidate_order = {p: i for i, p in enumerate(candidates)}
@@ -203,8 +333,10 @@ def _add_sources(
                     if error is not None:
                         if isinstance(error, UnsupportedFormatError):
                             rejected += 1
+                            problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
                         else:
                             failed += 1
+                            problems.append(AddProblem(cand, "unreadable", _error_reason(error)))
                             record_ingestion_failure(
                                 database,
                                 source=cand,
@@ -222,15 +354,16 @@ def _add_sources(
                             rebuild_derived=rebuild_derived,
                         )
                         ordered_results.append((candidate_order[cand], result))
-                        processor_skipped = any(
-                            item.status == "skipped" for item in result.processing
-                        )
-                        skipped += processor_skipped
-                        degraded += processor_skipped
-                    except UnsupportedFormatError:
+                        skipped += any(item.status == "skipped" for item in result.processing)
+                        if lost := _partial_reason(result):
+                            degraded += 1
+                            problems.append(AddProblem(cand, "partial", lost))
+                    except UnsupportedFormatError as error:
                         rejected += 1
-                    except (OSError, RuntimeError, ValueError):
+                        problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
+                    except (OSError, RuntimeError, ValueError) as error:
                         failed += 1
+                        problems.append(AddProblem(cand, "unreadable", _error_reason(error)))
 
         ordered_results.sort(key=lambda item: item[0])
         results = [res for _, res in ordered_results]
@@ -259,7 +392,56 @@ def _add_sources(
             degraded=degraded,
             failed=failed,
         ),
+        sorted(problems, key=lambda problem: str(problem.path)),
     )
+
+
+PROBLEM_HEADINGS = {
+    "unreadable": "Not added, because the file could not be read:",
+    "unsupported": "Not added, because Archiv does not read this kind of file:",
+    "partial": "Added, but only partly searchable:",
+}
+PROBLEMS_LISTED = 10
+
+
+def _shown_path(path: Path, source: Path) -> str:
+    if source.is_dir():
+        try:
+            return str(path.relative_to(source))
+        except ValueError:
+            pass
+    return path.name
+
+
+def _echo_problems(problems: list[AddProblem], source: Path, *, err: bool) -> None:
+    """Name each file that was not added, or added only in part, and say why."""
+
+    for kind, heading in PROBLEM_HEADINGS.items():
+        group = [problem for problem in problems if problem.kind == kind]
+        if not group:
+            continue
+        typer.echo(heading, err=err)
+        for problem in group[:PROBLEMS_LISTED]:
+            typer.echo(f"  {_shown_path(problem.path, source)}: {problem.reason}", err=err)
+        rest = group[PROBLEMS_LISTED:]
+        if rest:
+            by_suffix: dict[str, int] = {}
+            for problem in rest:
+                key = problem.path.suffix.casefold() or "no extension"
+                by_suffix[key] = by_suffix.get(key, 0) + 1
+            kinds = ", ".join(f"{count} {key}" for key, count in sorted(by_suffix.items()))
+            typer.echo(f"  …and {len(rest)} more ({kinds}). `--json` lists every one.", err=err)
+
+
+def _model_words(model: dict[str, object]) -> str:
+    """The configured model as a person would say it, not as the settings file stores it."""
+
+    name, endpoint = model.get("model"), model.get("endpoint")
+    if model.get("adapter") == "openai-compatible-loopback":
+        return f"{name} on this computer ({endpoint})"
+    if model.get("adapter") == "remote-evaluation":
+        return f"{name} off this computer, at {endpoint} (evaluation archives only)"
+    return "none chosen; search works without one, and `archiv setup` chooses one"
 
 
 def _provenance_phrase(provenance: str, *, a_model_ran: bool) -> str:
@@ -396,12 +578,12 @@ def _status_payload(home: Path | None) -> dict[str, object]:
                         (SELECT COUNT(*) FROM ingestions WHERE status = 'failed')
                             + (SELECT COUNT(*) FROM ingestion_failures)
                             AS failed_ingestions,
-                        -- "degraded" means this file's own extraction left something out,
-                        -- not that its format family is merely capable of that in general
-                        -- (see add's identical processor_skipped criterion). That makes
-                        -- this subquery identical to skipped_objects below by construction
-                        -- -- both now mean "at least one processing step was skipped" --
-                        -- kept as two field names for API compatibility, not two concepts.
+                        -- "degraded" here still means "at least one processing step was
+                        -- skipped", identical to skipped_objects below. `add` now counts only
+                        -- files whose skipped step left text unsearchable (_lost_text); this
+                        -- count does not, because that needs each file's manifest and text.
+                        -- See "status counts a file as partly searchable when nothing was
+                        -- lost" in docs/known-issues.md.
                         (SELECT COUNT(DISTINCT object_sha256) FROM processing_runs
                             WHERE status = 'skipped') AS degraded_objects,
                         (SELECT COUNT(DISTINCT object_sha256) FROM processing_runs
@@ -534,7 +716,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         """Add supported files and immediately refresh the local search index."""
 
         try:
-            results, index, counts = _add_sources(
+            results, index, counts, problems = _add_sources(
                 source,
                 home=home,
                 rebuild_derived=rebuild_derived,
@@ -564,6 +746,10 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             # should read "rejected_unsupported" or "ingestion_summary.rejected".
             "skipped_unsupported": rejected,
             "failed": failed,
+            "problems": [
+                {"path": str(problem.path), "kind": problem.kind, "reason": problem.reason}
+                for problem in problems
+            ],
             "search_index": None if index is None else index.model_dump(mode="json"),
             "ingestion_summary": counts.model_dump(mode="json"),
         }
@@ -579,6 +765,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
                 typer.echo(f"Rejected unsupported: {rejected}", err=True)
             if failed:
                 typer.echo(f"Failed validation or extraction: {failed}", err=True)
+            _echo_problems(problems, source, err=True)
             if summary_out is not None:
                 typer.echo(f"Private aggregate summary: {summary_out}")
             raise typer.Exit(code=1)
@@ -594,6 +781,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             typer.echo(f"Failed validation or extraction: {failed}")
         if degraded:
             typer.echo(f"Partially searchable (degraded): {degraded}")
+        _echo_problems(problems, source, err=False)
         if summary_out is not None:
             typer.echo(f"Private aggregate summary: {summary_out}")
         typer.echo(f"Indexed: {index.object_count} document(s), {index.segment_count} passage(s)")
@@ -905,7 +1093,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             f"Ask runs: {ask_runs.get('succeeded', 0)} succeeded, "
             f"{sum(ask_runs.values()) - ask_runs.get('succeeded', 0)} other"
         )
-        typer.echo(f"Model: {model['adapter']}")
+        typer.echo(f"Model: {_model_words(model)}")
         if summary_out is not None:
             typer.echo(f"Private aggregate summary: {summary_out}")
         for error in cast(list[str], payload["errors"]):

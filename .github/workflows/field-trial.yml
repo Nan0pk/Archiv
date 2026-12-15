@@ -155,7 +155,7 @@ jobs:
           cache: pip
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -238,7 +238,7 @@ jobs:
 
       - name: Review dependency changes
         if: steps.dependency-graph.outputs.enabled == 'true'
-        uses: actions/dependency-review-action@907a6e9569212033966bc0b69d32473b046dd66b
+        uses: actions/dependency-review-action@789feb0d345fabae66e2f42aa6c3e49ff814c35a
         with:
           vulnerability-check: true
           license-check: false

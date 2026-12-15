@@ -503,6 +503,16 @@ def _pdf_pages(document: NormalizedDocument) -> tuple[int, list[int]]:
     return page_count, pages_to_ocr
 
 
+def pdf_pages_without_text(document: NormalizedDocument) -> tuple[int, list[int]]:
+    """A PDF's page count, and the pages with too little native text to search.
+
+    These are the pages visual OCR would read. Raises VisualOcrError when the normalized
+    document does not report a valid page count.
+    """
+
+    return _pdf_pages(document)
+
+
 def _render_pdf_page(
     original: Path,
     *,
