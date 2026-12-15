@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 import pytest
@@ -112,6 +113,29 @@ def _choice_app() -> typer.Typer:
 
 
 # -- schema derivation -------------------------------------------------------
+
+
+def test_legacy_and_descriptor_paths_have_the_same_constraints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise both parameter layouts regardless of the installed Typer version."""
+    info = SimpleNamespace(file_okay=False, dir_okay=True, exists=True)
+    descriptor = SimpleNamespace(annotation=Path, is_path=True, parameter_info=info)
+    params = [
+        SimpleNamespace(name="legacy", type=info),
+        SimpleNamespace(name="current", type_descriptor=descriptor),
+    ]
+    root = SimpleNamespace(commands={"read": SimpleNamespace(params=params)})
+
+    def get_command(app: typer.Typer) -> SimpleNamespace:
+        return root
+
+    monkeypatch.setattr("archiv.ui.console_schema.get_command", get_command)
+    command = collect_console_schema(typer.Typer()).command_for("read")
+    assert [(p.kind, p.must_exist) for p in command.parameters] == [
+        (ParameterKind.FOLDER, True),
+        (ParameterKind.FOLDER, True),
+    ]
 
 
 def test_schema_covers_arguments_paths_booleans_defaults() -> None:
