@@ -97,27 +97,30 @@ def _group_commands(node: Any) -> dict[str, Any] | None:
     return None
 
 
-def _parameter_kind(parameter: Any) -> ParameterKind:
-    param_type = getattr(parameter, "type", None)
+def _parameter_kind(parameter: Any, param_type: Any, info: Any) -> ParameterKind:
     type_name = type(param_type).__name__
-    if hasattr(param_type, "dir_okay") and hasattr(param_type, "file_okay"):
-        dir_okay = bool(getattr(param_type, "dir_okay", False))
-        file_okay = bool(getattr(param_type, "file_okay", True))
+    annotation = getattr(param_type, "annotation", None)
+    if getattr(param_type, "is_path", False) or (
+        hasattr(param_type, "dir_okay") and hasattr(param_type, "file_okay")
+    ):
+        dir_okay = bool(getattr(info, "dir_okay", False))
+        file_okay = bool(getattr(info, "file_okay", True))
         if dir_okay and file_okay:
             return ParameterKind.PATH
         if dir_okay:
             return ParameterKind.FOLDER
         return ParameterKind.FILE
-    if type_name in {"IntRange", "Int", "IntParamType"}:
+    if annotation is int or type_name in {"IntRange", "Int", "IntParamType"}:
         return ParameterKind.INTEGER
-    if type_name in {"Float", "FloatRange", "FloatParamType"}:
+    if annotation is float or type_name in {"Float", "FloatRange", "FloatParamType"}:
         return ParameterKind.NUMBER
     if isinstance(getattr(param_type, "choices", None), (list, tuple)):
         return ParameterKind.CHOICE
-    if bool(getattr(parameter, "is_bool_flag", False)) or type_name in {
-        "Bool",
-        "BoolParamType",
-    }:
+    if (
+        annotation is bool
+        or bool(getattr(parameter, "is_bool_flag", False))
+        or type_name in {"Bool", "BoolParamType"}
+    ):
         return ParameterKind.BOOLEAN
     return ParameterKind.TEXT
 
@@ -149,10 +152,9 @@ def _boolean_off_flag(parameter: Any) -> str | None:
     return None
 
 
-def _integer_range(parameter: Any) -> tuple[int | None, int | None]:
-    param_type = getattr(parameter, "type", None)
-    lower = getattr(param_type, "min", None)
-    upper = getattr(param_type, "max", None)
+def _integer_range(info: Any) -> tuple[int | None, int | None]:
+    lower = getattr(info, "min", None)
+    upper = getattr(info, "max", None)
     lower_value = lower if isinstance(lower, int) else None
     upper_value = upper if isinstance(upper, int) else None
     return lower_value, upper_value
@@ -172,16 +174,20 @@ def _convert_parameter(parameter: Any) -> ConsoleParameter | None:
         return None
     if name in _COMPLETION_PARAMETERS and is_argument:
         return None
-    kind = _parameter_kind(parameter)
+    # Typer 0.29 puts the annotation and choices on a descriptor, with
+    # constraints on its parameter_info. Older versions keep both on type.
+    param_type = getattr(parameter, "type_descriptor", None) or getattr(parameter, "type", None)
+    info = getattr(param_type, "parameter_info", param_type)
+    kind = _parameter_kind(parameter, param_type, info)
     choices: tuple[str, ...] = ()
-    raw_choices = cast(
-        object, getattr(cast(object, getattr(parameter, "type", None)), "choices", None)
-    )
+    raw_choices = cast(object, getattr(param_type, "choices", None))
     if isinstance(raw_choices, list | tuple):
         sequence = cast(list[object] | tuple[object, ...], raw_choices)
         choices = tuple(str(choice) for choice in sequence)
-    integer_min, integer_max = _integer_range(parameter)
-    must_exist = bool(getattr(getattr(parameter, "type", None), "exists", False))
+    integer_min, integer_max = _integer_range(info)
+    must_exist = kind in {ParameterKind.FILE, ParameterKind.FOLDER, ParameterKind.PATH} and bool(
+        getattr(info, "exists", False)
+    )
     off_flag = _boolean_off_flag(parameter)
     flag_only = (
         kind == ParameterKind.BOOLEAN
