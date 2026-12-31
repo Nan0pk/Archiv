@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Privacy
+
+- **If your computer uses a web proxy, update.** With `http_proxy` set, questions for the
+  model on your own computer, with the passages they need, were sent to that proxy instead.
+  Archiv now goes straight to the model and refuses to be redirected. What was affected, and
+  what to do on 0.1.0a7 or earlier: `docs/known-issues.md`.
+
 ### First-run setup
 
 - New `archiv setup` asks where to keep the library, which documents to add, and which AI

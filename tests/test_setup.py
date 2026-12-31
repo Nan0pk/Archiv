@@ -65,7 +65,7 @@ def test_detection_lists_every_model_and_only_asks_loopback(
             return _Reply(json.dumps({"data": [{"id": "llama3"}, {"id": "qwen3"}]}).encode())
         raise OSError("connection refused")
 
-    monkeypatch.setattr(product, "urlopen", fake_urlopen)
+    monkeypatch.setattr(product, "open_loopback", fake_urlopen)
     found = product.detect_loopback_models()
     assert [model for *_rest, model in found] == ["llama3", "qwen3"]
     assert asked and all(url.startswith("http://127.0.0.1:") for url in asked)
@@ -75,7 +75,7 @@ def test_no_server_found(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(url: str, timeout: float) -> _Reply:
         raise OSError("connection refused")
 
-    monkeypatch.setattr(product, "urlopen", refuse)
+    monkeypatch.setattr(product, "open_loopback", refuse)
     assert product.detect_loopback_models() == ()
 
 

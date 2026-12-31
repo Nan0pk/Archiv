@@ -919,6 +919,25 @@ Archiv cannot yet use Typer 0.29 or later. Until it does, installs stay on 0.28.
   hidden folder can still fail; install Tesseract, Poppler, LibreOffice and `resvg` from
   Fedora packages. In 0.1.0a7 (released before this fix) every tool under those folders
   fails.
+
+## Questions for the local model went to a web proxy when one was set (fixed after 0.1.0a7)
+
+- With `http_proxy` set, `archiv ask`, `archiv report`, `archiv model test` and
+  `archiv model calibrate` sent their request to that proxy instead of straight to the model
+  on this computer. The proxy received the question, the file names and the passages. If it
+  answered, Archiv showed that answer as coming from "a model running on this machine". The
+  search for local models in `archiv setup` and the desktop app went through the proxy too.
+- It did not happen when `no_proxy` listed `127.0.0.1` (or whichever address the model was
+  configured with) exactly. Writing it as `127.0.0.0/8` did not help: Python does not read
+  address ranges there.
+- Archiv now opens the address directly: proxy settings are ignored, and a redirect from the
+  local server is refused. Checked with a stand-in proxy and a stand-in model on one machine,
+  before and after (`tests/test_local_model_is_direct.py`). The hosted model of an
+  [evaluation archive](../README.md#evaluation-archives) still uses the proxy settings, as
+  reaching the internet may need them.
+- **On 0.1.0a7 or earlier**, if your computer uses a web proxy, add `127.0.0.1` to `no_proxy`
+  before using any command that asks a model.
+
 ## Plain text that is not UTF-8 is refused
 
 - A `.txt` or `.md` file must decode as UTF-8; anything else is refused, as before. In a

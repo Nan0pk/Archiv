@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from email.message import Message
+from http.client import HTTPResponse
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import IO, Final, Literal, Protocol, cast
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import (
     HTTPRedirectHandler,
     OpenerDirector,
+    ProxyHandler,
     Request,
     build_opener,
-    urlopen,
 )
 
 from pydantic import Field, model_validator
@@ -24,6 +27,8 @@ from archiv.evaluation_config import check_evaluation_opt_in
 from archiv.storage.layout import ArchivLayout
 
 Provenance = Literal["local-loopback", "remote-evaluation"]
+
+_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 REMOTE_EVALUATION_ENDPOINT = "https://api.openai.com"
 """Default base URL for the evaluation stand-in, recorded in docs/plan/DECISIONS.md.
@@ -76,7 +81,7 @@ class ModelConfig(StrictModel):
         parsed = urlparse(self.endpoint)
         if parsed.scheme != "http":
             raise ValueError("local model endpoint must use plain HTTP on loopback")
-        if parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        if parsed.hostname not in _LOOPBACK_HOSTS:
             raise ValueError("local model endpoint must resolve explicitly to loopback")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError(
@@ -105,7 +110,7 @@ class ModelConfig(StrictModel):
             raise ValueError("remote evaluation endpoint must use HTTPS")
         if not parsed.hostname:
             raise ValueError("remote evaluation endpoint must name a host")
-        if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+        if parsed.hostname in _LOOPBACK_HOSTS:
             raise ValueError(
                 "remote evaluation endpoint must not be loopback; use the "
                 "openai-compatible-loopback adapter for a model on this machine"
@@ -198,6 +203,43 @@ class DisabledModelAdapter:
         return False
 
 
+class _RefuseEveryRedirect(HTTPRedirectHandler):
+    """A model server on this computer has no reason to send the question elsewhere."""
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> Request | None:
+        raise HTTPError(
+            req.full_url,
+            code,
+            "the server on this computer tried to redirect the request; not followed",
+            headers,
+            fp,
+        )
+
+
+def open_loopback(request: Request | str, timeout: float) -> HTTPResponse:
+    """Open an address on this computer directly: no web proxy, and no redirect.
+
+    Every request to a local model goes through here. Python's default opener obeys the
+    ``http_proxy`` setting for loopback addresses too, so with a proxy set it handed the
+    question and the passages to that proxy, which may be another computer, and the
+    proxy's reply was reported as coming from this machine.
+    """
+
+    address = request.full_url if isinstance(request, Request) else request
+    if urlparse(address).hostname not in _LOOPBACK_HOSTS:
+        raise ValueError("only an address on this computer can be opened as a local model")
+    opener = build_opener(ProxyHandler({}), _RefuseEveryRedirect())
+    return cast(HTTPResponse, opener.open(request, timeout=timeout))
+
+
 @dataclass(frozen=True, slots=True)
 class OpenAICompatibleLoopbackAdapter:
     """Small loopback-only OpenAI-compatible client using the Python standard library."""
@@ -255,7 +297,7 @@ class OpenAICompatibleLoopbackAdapter:
         payload = json.dumps(body_fields).encode("utf-8")
         request = Request(endpoint, data=payload, headers=headers, method="POST")
         try:
-            with urlopen(request, timeout=self.config.timeout_seconds) as response:  # noqa: S310
+            with open_loopback(request, timeout=self.config.timeout_seconds) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except (OSError, ValueError) as error:
             raise RuntimeError(f"local model request failed without fallback: {error}") from error

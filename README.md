@@ -630,6 +630,8 @@ The model interface is bound to **explicit loopback-only HTTP endpoints**: somet
 your own machine, such as Ollama, LocalAI or vLLM. Remote hosts, cloud fallbacks, HTTPS tunnels
 and embedded credentials are **rejected**, not merely discouraged. A new archive starts with
 the model *disabled*, and `archiv model configure` accepts nothing but a *loopback* address.
+Archiv opens that address directly: a web-proxy setting on your computer is ignored, and a
+server that tries to redirect the question somewhere else is refused.
 There is a third setting, *remote evaluation*, which is the exception described below. Only
 its own command sets it, and it sends nothing from an archive that is not marked.
 

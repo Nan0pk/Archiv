@@ -79,7 +79,7 @@ archiv model test
 archiv model disable
 ```
 
-Remote hosts, HTTPS tunnels, embedded credentials, query parameters, fragments, and unexpected paths are rejected. API keys are never stored in plain-text configuration files; environment variables are supported. There is no cloud fallback.
+Archiv opens that address directly: web-proxy settings such as `http_proxy` are ignored, and a redirect is refused. Remote hosts, HTTPS tunnels, embedded credentials, query parameters, fragments, and unexpected paths are rejected. API keys are never stored in plain-text configuration files; environment variables are supported. There is no cloud fallback.
 
 ## Host acceptance script
 
