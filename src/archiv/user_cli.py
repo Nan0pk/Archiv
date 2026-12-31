@@ -540,15 +540,20 @@ def _emit_retrieval_explanation(diagnostics: RetrievalDiagnostics | None) -> Non
     typer.echo(f"  Strategy: {diagnostics.strategy_version}")
     typer.echo(f"  Derived terms: {terms}")
     typer.echo(f"  Triggered concepts: {concepts}")
+    documents = len({selection.object_sha256 for selection in diagnostics.selections})
     typer.echo(
         f"  Candidates: {diagnostics.candidate_count}; "
-        f"selected: {diagnostics.selected_count}/{diagnostics.evidence_limit}"
+        f"selected: {diagnostics.selected_count} passage(s) from {documents} document(s), "
+        f"at most {diagnostics.evidence_limit} documents"
     )
+    reasons = {"best": "best match", "match": "also matches", "context": "next to a match"}
     for selection in diagnostics.selections:
         typer.echo(
             f"  - {selection.source_name} — {_locator_text(selection.locator)} "
-            f"(score {selection.score:.3f}, rank {selection.rank:.6f})"
+            f"({reasons[selection.role]}; document score {selection.score:.3f})"
         )
+    for name in diagnostics.sources_left_out:
+        typer.echo(f"  - {name} — left out, because the question would have become too long")
 
 
 def _status_payload(home: Path | None) -> dict[str, object]:

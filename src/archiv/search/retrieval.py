@@ -11,13 +11,14 @@ from pathlib import Path
 from typing import Final, cast
 
 from archiv.contracts import (
-    Citation,
     EvidenceRetrieval,
     RetrievalDiagnostics,
     RetrievalQueryVariant,
     RetrievalSelection,
     SearchResult,
 )
+from archiv.search.cells import cell_position
+from archiv.search.evidence import result_from_row, select_passages
 from archiv.search.index import search_index_path
 from archiv.search.schema import connect_index
 from archiv.search.service import CitationChecker, search_documents
@@ -168,6 +169,21 @@ class _SourceCandidate:
     best_result: SearchResult | None = None
     best_result_score: float = float("-inf")
     matched_queries: set[str] = field(default_factory=lambda: set[str]())
+    places: dict[str, tuple[float, SearchResult]] = field(
+        default_factory=lambda: dict[str, tuple[float, SearchResult]]()
+    )
+    """Every match in this document with its score, summed over the queries that found it."""
+
+    def best_first(self) -> list[SearchResult]:
+        ranked = sorted(
+            self.places.values(),
+            key=lambda place: (
+                place[1] is not self.best_result,
+                -place[0],
+                place[1].citation.segment_index,
+            ),
+        )
+        return [result for _, result in ranked]
 
 
 def _tokens(objective: str) -> list[str]:
@@ -251,56 +267,8 @@ def derive_query_variants(objective: str) -> tuple[list[_QuerySpec], list[str], 
     return variants[:24], derived_terms, triggered_concepts
 
 
-_SPREADSHEET_KINDS: Final[frozenset[str]] = frozenset({"xlsx", "xls", "ods", "ots", "fods"})
-_A1_CELL_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z]+)(\d+)$")
 _ROW_AWARE_PHRASE_KIND: Final[str] = "row-aware-phrase"
 _ROW_AWARE_PHRASE_WEIGHT: Final[int] = 70
-
-
-def _column_index_from_letters(letters: str) -> int:
-    index = 0
-    for char in letters.upper():
-        index = index * 26 + (ord(char) - ord("A") + 1)
-    return index
-
-
-def _row_position(locator: dict[str, object], kind: str) -> tuple[str, int, int] | None:
-    """Return (sheet, row_number, column_index) for a spreadsheet cell, else None.
-
-    Handles both locator shapes this project's spreadsheet normalizers emit:
-    xlsx/xls use A1 notation (``{"sheet", "cell"}``); ods/ots/fods use numeric
-    coordinates (``{"sheet", "row", "column"}``, sometimes plus ``"formula"``).
-    """
-
-    if kind == "pdf":
-        page = locator.get("page")
-        t_idx = locator.get("table_index")
-        row = locator.get("row")
-        col = locator.get("column")
-        if (
-            isinstance(page, int)
-            and isinstance(t_idx, int)
-            and isinstance(row, int)
-            and isinstance(col, int)
-        ):
-            return f"page_{page}_table_{t_idx}", row, col
-        return None
-
-    if kind not in _SPREADSHEET_KINDS:
-        return None
-    sheet = locator.get("sheet")
-    if not isinstance(sheet, str):
-        return None
-    cell = locator.get("cell")
-    if isinstance(cell, str):
-        match = _A1_CELL_RE.match(cell)
-        if not match:
-            return None
-        return sheet, int(match.group(2)), _column_index_from_letters(match.group(1))
-    row, column = locator.get("row"), locator.get("column")
-    if isinstance(row, int) and isinstance(column, int):
-        return sheet, row, column
-    return None
 
 
 def _document_spreadsheet_segments(
@@ -343,7 +311,7 @@ def _row_aware_phrase_matches(
     for word in words:
         for result in search_documents(word, home=home, limit=limit, checker=checker):
             citation = result.citation
-            if _row_position(citation.locator, citation.kind) is not None:
+            if cell_position(citation.locator, citation.kind) is not None:
                 candidate_documents.setdefault((citation.object_sha256, citation.kind), None)
 
     matches: list[SearchResult] = []
@@ -352,7 +320,7 @@ def _row_aware_phrase_matches(
         rows: dict[tuple[str, int], list[tuple[int, sqlite3.Row]]] = {}
         for row in _document_spreadsheet_segments(object_sha256, kind, home=home):
             locator = cast(dict[str, object], json.loads(str(row["locator_json"])))
-            position = _row_position(locator, kind)
+            position = cell_position(locator, kind)
             if position is None:
                 continue
             sheet, row_number, column_index = position
@@ -374,23 +342,11 @@ def _row_aware_phrase_matches(
             )
             if str(best_row["segment_id"]) in seen_segment_ids:
                 continue
-            citation = Citation(
-                segment_id=str(best_row["segment_id"]),
-                segment_index=int(best_row["segment_index"]),
-                object_sha256=str(best_row["object_sha256"]),
-                source_name=str(best_row["source_name"]),
-                media_type=str(best_row["media_type"]),
-                kind=str(best_row["kind"]),
-                locator=cast(dict[str, object], json.loads(str(best_row["locator_json"]))),
-                normalized_path=str(best_row["normalized_path"]),
-                normalized_sha256=str(best_row["normalized_sha256"]),
-                text_sha256=str(best_row["text_sha256"]),
-            )
-            text = str(best_row["text"])
-            if not checker.check(citation, text).valid:
+            match = result_from_row(best_row)
+            if not checker.check(match.citation, match.text).valid:
                 continue
-            seen_segment_ids.add(citation.segment_id)
-            matches.append(SearchResult(text=text, rank=0.0, citation=citation))
+            seen_segment_ids.add(match.citation.segment_id)
+            matches.append(match)
             if len(matches) >= limit:
                 return matches
     return matches
@@ -458,8 +414,10 @@ def retrieve_evidence(
 
             information_bonus = min(len(" ".join(result.text.split())), 400) / 1000.0
             result_score = float(spec.weight) + position_bonus + information_bonus
+            earlier_score, place = source.places.get(citation.segment_id, (0.0, result))
+            source.places[citation.segment_id] = (earlier_score + result_score, place)
             if result_score > source.best_result_score:
-                source.best_result = result
+                source.best_result = place
                 source.best_result_score = result_score
 
     ordered_sources = sorted(
@@ -473,21 +431,35 @@ def retrieve_evidence(
         ),
     )
     selected_sources = ordered_sources[:evidence_limit]
-    selected_results = [
-        source.best_result for source in selected_sources if source.best_result is not None
-    ]
-    selections = [
-        RetrievalSelection(
-            segment_id=result.citation.segment_id,
-            object_sha256=result.citation.object_sha256,
-            source_name=result.citation.source_name,
-            locator=result.citation.locator,
-            rank=result.rank,
-            score=round(source.score, 6),
-            matched_queries=sorted(source.matched_queries, key=str.casefold),
+    chosen = select_passages(
+        [(source.best_first(), source.matched_queries) for source in selected_sources],
+        home=home,
+        checker=checker,
+    )
+    selected_results = [passage for _, passage, _ in chosen]
+    selections: list[RetrievalSelection] = []
+    for _, result, part in chosen:
+        source = sources[result.citation.object_sha256]
+        place = source.places.get(result.citation.segment_id)
+        selections.append(
+            RetrievalSelection(
+                segment_id=result.citation.segment_id,
+                object_sha256=result.citation.object_sha256,
+                source_name=result.citation.source_name,
+                locator=result.citation.locator,
+                rank=result.rank,
+                score=round(source.score, 6),
+                matched_queries=sorted(source.matched_queries, key=str.casefold),
+                role=(
+                    "context"
+                    if place is None
+                    else "best"
+                    if place[1] is source.best_result
+                    else "match"
+                ),
+                part=part,
+            )
         )
-        for source, result in zip(selected_sources, selected_results, strict=True)
-    ]
     diagnostics = RetrievalDiagnostics(
         original_objective=objective,
         derived_terms=derived_terms,
@@ -497,6 +469,11 @@ def retrieve_evidence(
         candidate_count=len(candidate_segments),
         selected_count=len(selected_results),
         selections=selections,
+        sources_left_out=[
+            source.best_result.citation.source_name
+            for source in selected_sources
+            if source.best_result is not None and source.best_result not in selected_results
+        ],
     )
     return EvidenceRetrieval(results=selected_results, diagnostics=diagnostics)
 

@@ -12,6 +12,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+from archiv.contracts import EvidenceRetrieval
+from archiv.grounding import shown_text
+
 NAVIGATION_OBSERVED = (
     "Citations expose source names and locators but no bounded source-location command."
 )
@@ -155,6 +158,15 @@ def normalized_text(home: Path) -> dict[str, str]:
             str(item.get("text", "")) for item in document.get("segments", [])
         )
     return result
+
+
+def sent_texts(package: EvidenceRetrieval) -> list[str]:
+    """What the model is shown of each selected passage; a long one may be cut."""
+
+    return [
+        shown_text(item.text, selection.part)
+        for item, selection in zip(package.results, package.diagnostics.selections, strict=True)
+    ]
 
 
 def count_needed_facts(question: Mapping[str, object], texts: Iterable[str]) -> tuple[int, int]:
@@ -338,7 +350,7 @@ def _everyday_lines(everyday: Mapping[str, object]) -> list[str]:
         "",
         f"{everyday['corpus_document_count']} invented documents, "
         f"{everyday['question_count']} questions, up to {everyday['evidence_limit']} "
-        "passages sent for each.",
+        "documents used for each.",
         "",
         "- Questions with every needed document picked: "
         f"{everyday['questions_with_every_needed_document']} of "

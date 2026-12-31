@@ -14,7 +14,7 @@ from typing import cast
 from archiv.search import retrieve_evidence
 from field_trial.common import load_benchmark
 from field_trial.fixtures import generate_public_corpus, source_maps
-from field_trial.scoring import count_needed_facts, run_command
+from field_trial.scoring import count_needed_facts, run_command, sent_texts
 
 EVERYDAY_BENCHMARK = Path(__file__).resolve().parents[2] / "benchmarks/field_trial/everyday.json"
 
@@ -41,12 +41,11 @@ def run_everyday_trial(command: Sequence[str], workspace: Path) -> dict[str, obj
     needing = all_picked = present_total = fact_total = 0
     chance_total = 0.0
     for question in cast(Sequence[Mapping[str, object]], benchmark["questions"]):
-        results = retrieve_evidence(
-            str(question["question"]), home=home, evidence_limit=limit
-        ).results
+        package = retrieve_evidence(str(question["question"]), home=home, evidence_limit=limit)
+        results = package.results
         picked = sorted({by_filename[item.citation.source_name] for item in results})
         needed = set(cast(Sequence[str], question["expected_sources"]))
-        present, total = count_needed_facts(question, [item.text for item in results])
+        present, total = count_needed_facts(question, sent_texts(package))
         if needed:
             needing += 1
             all_picked += needed <= set(picked)

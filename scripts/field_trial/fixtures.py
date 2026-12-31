@@ -145,12 +145,12 @@ def _fake_response(benchmark: Mapping[str, object], prompt: str) -> str:
         return json.dumps(payload)
     _, by_filename = source_maps(benchmark)
     citations: dict[str, str] = {}
-    for citation_id, filename in re.findall(
-        r"^\[(CIT-\d+)\] Source: (.+?) \(", prompt, re.MULTILINE
-    ):
-        source_id = by_filename.get(filename)
-        if source_id:
-            citations[source_id] = citation_id
+    source_id: str | None = None
+    for line in prompt.splitlines():
+        if line.startswith("Document: "):
+            source_id = by_filename.get(line.removeprefix("Document: "))
+        elif source_id and (found := re.search(r"\[(CIT-\d+)\]", line)):
+            citations.setdefault(source_id, found[1])
     expected = [str(item) for item in cast(Sequence[object], question["expected_sources"])]
     if not expected:
         payload = {

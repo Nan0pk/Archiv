@@ -174,7 +174,9 @@ def run_task(task_path: Path, *, home: Path | None = None) -> TaskRunResult:
             }
 
             if citations_map:
-                prompt = build_grounding_prompt(task.query, citations_map)
+                prompt = build_grounding_prompt(
+                    task.query, citations_map, retrieval.diagnostics.selections
+                )
                 if model.provenance == "remote-evaluation":
                     # The report path does not share the ask path's model call, so the
                     # cost record has to be written here too or a refused report leaves

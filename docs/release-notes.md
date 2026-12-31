@@ -9,6 +9,21 @@
   Archiv now goes straight to the model and refuses to be redirected. What was affected, and
   what to do on 0.1.0a7 or earlier: `docs/known-issues.md`.
 
+### Questions and reports
+
+- The model is now given enough of each document to answer from. Before, it got exactly one
+  passage per document, which is often one line or one spreadsheet cell: the heading above
+  the answer, or the word "Security" without the amount beside it. Now a match comes with its
+  table row and column headings, or the lines around it, and a document may supply several
+  matches. On a new set of everyday questions, the text sent held 20 of 23 needed facts
+  instead of 7 (`docs/field-trial.md`).
+- The question sent to the model is kept short enough for a small model. Eight full PDF pages
+  used to be sent whole, more than Ollama keeps by default on an ordinary computer, and the
+  end was cut off without a word. A long passage is now cut to the part that matters, marked
+  with "…".
+- Questions about large spreadsheets are much faster: 1.3 seconds instead of 38 before the
+  model is asked, for a sheet of 5,000 rows. The stored files were read again for every match.
+
 ### First-run setup
 
 - New `archiv setup` asks where to keep the library, which documents to add, and which AI

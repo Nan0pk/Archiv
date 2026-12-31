@@ -179,8 +179,8 @@ ALLOWED CITATION IDENTIFIERS:
 CIT-1
 
 EVIDENCE PACKAGE:
-[CIT-1] Source: trial-schedule.pdf (page 1)
-Excerpt: Pilot start date: August 5, 2026.
+Document: trial-schedule.pdf
+[CIT-1] (page 1) Pilot start date: August 5, 2026.
 """
     with FIELD_TRIAL.FakeModelServer(benchmark) as server:
         request = Request(
