@@ -1,5 +1,19 @@
 # Known issues
 
+## An answer can still say something its source does not
+
+- **What Archiv checks:** that every passage an answer cites was really given to the model,
+  exists in your library, and is unchanged since you added it.
+- **What it does not check:** that the passage says what the model claims. A small model on
+  your own computer does get this wrong. Asked about things that were not in a real
+  collection, one invented an answer and cited real passages for it in 2 of 8 runs
+  ([notes, section 2.2](field-notes-2026-08-24-real-world-corpus-retest.md)).
+- **What helps:** `ask` prints each cited passage beside the answer, and a report has them in
+  its appendix. Both mark a statement that has no source, and a number that the cited passage
+  does not contain. Those marks find some mistakes, not all: a wrong statement without a
+  number, or with a number that is also in the passage, is not noticed.
+- Compare the passage with the answer before you rely on it.
+
 ## Diagnostics export
 
 - Schema `1` reports aggregate counts, not which document failed. This is intentional;

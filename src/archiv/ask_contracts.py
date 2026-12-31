@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from archiv.contracts import Citation, RetrievalDiagnostics, RunStatus, StrictModel
+from archiv.contracts import Citation, RetrievalDiagnostics, RunStatus, SearchResult, StrictModel
 from archiv.model_adapter import ModelConfig
 
 
@@ -26,6 +26,11 @@ class AskRunResult(StrictModel):
     evidence_dir: str
     model: ModelConfig
     retrieved_citations: list[Citation] = Field(default_factory=_default_citations)
+    passages: list[SearchResult] = Field(
+        default_factory=lambda: list[SearchResult](), exclude=True, repr=False
+    )
+    """What `retrieved_citations` point at, for showing beside the answer. Kept out of the
+    recorded result: the text that was sent is in `request.json`."""
     retrieval_diagnostics: RetrievalDiagnostics | None = None
     text_may_have_been_sent: bool
     """Whether this run handed the archive's text to a model before it ended.

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from sqlite3 import Connection, Row
 from typing import Final, NamedTuple, cast
@@ -138,11 +139,15 @@ def _lines_around(connection: Connection, place: SearchResult) -> list[SearchRes
     )
 
 
-def _best_part(text: str, words: re.Pattern[str], size: int) -> tuple[int, int]:
-    """The stretch of a long passage that holds the most of the words searched for."""
+def best_part(text: str, words: Iterable[str], size: int) -> tuple[int, int]:
+    """Where the stretch of a long text starts and ends that holds the most of these words."""
 
     lead = size // 4
-    found = [(match.start(), match[0].lower()) for match in words.finditer(text)]
+    longest_first = sorted(map(re.escape, words), key=len, reverse=True)
+    found = [
+        (match.start(), match[0].lower())
+        for match in re.finditer("|".join(longest_first) or r"(?!)", text, re.IGNORECASE)
+    ]
     inside: Counter[str] = Counter()
     first = most = start = 0
     for position, word in found:
@@ -170,7 +175,7 @@ class Chosen(NamedTuple):
     """Where the part to send starts and ends, if the passage is too long to send whole."""
 
 
-def _cut_to_fit(passage: SearchResult, words: re.Pattern[str], room: int) -> tuple[int, int] | None:
+def _cut_to_fit(passage: SearchResult, words: Iterable[str], room: int) -> tuple[int, int] | None:
     """Which part of a passage to send in this much room, or None if none is worth sending."""
 
     size = _sent_bytes(passage)
@@ -178,7 +183,7 @@ def _cut_to_fit(passage: SearchResult, words: re.Pattern[str], room: int) -> tup
         return 0, len(passage.text)
     if room < SHORTEST_PART_BYTES or size < SHORTEST_PART_BYTES:
         return None
-    return _best_part(passage.text, words, len(passage.text) * (room - 40) // size)
+    return best_part(passage.text, words, len(passage.text) * (room - 40) // size)
 
 
 def select_passages(
@@ -198,10 +203,6 @@ def select_passages(
 
     chosen: dict[str, Chosen] = {}
     left = EVIDENCE_BYTES
-    patterns = [
-        re.compile("|".join(sorted(map(re.escape, words), key=len, reverse=True)), re.IGNORECASE)
-        for _, words in documents
-    ]
     with connect_index(search_index_path(ArchivLayout.resolve(home))) as connection:
         for turn in range(PLACES_PER_DOCUMENT):
             waiting = [
@@ -221,7 +222,7 @@ def select_passages(
                     identity = passage.citation.segment_id
                     if identity in chosen:
                         continue
-                    part = _cut_to_fit(passage, patterns[number], share)
+                    part = _cut_to_fit(passage, documents[number][1], share)
                     if part is None or not checker.check(passage.citation, passage.text).valid:
                         continue
                     whole = part == (0, len(passage.text))

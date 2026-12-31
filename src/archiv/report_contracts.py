@@ -31,6 +31,8 @@ class ReportManifest(StrictModel):
     """Sidecar provenance tying a DOCX to exact Archiv sources."""
 
     schema_version: str = "1"
+    """"2" for findings written by a model, which are held to other rules (see
+    `archiv.reports.validation`). A report made before that rule existed keeps its "1"."""
     report_id: str
     title: str
     query: str

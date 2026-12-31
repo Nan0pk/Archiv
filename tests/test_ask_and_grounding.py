@@ -280,7 +280,7 @@ def test_ask_cli_readable_and_json_output(
     res_cli = runner.invoke(app, ["ask", "unique fixture marker", "--home", str(home)])
     assert res_cli.exit_code == 0
     assert "All findings verified." in res_cli.output
-    assert "Verified Sources:" in res_cli.output
+    assert "Sources Cited:" in res_cli.output
 
     res_json = runner.invoke(app, ["ask", "unique fixture marker", "--home", str(home), "--json"])
     assert res_json.exit_code == 0

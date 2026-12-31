@@ -100,8 +100,10 @@ STRICT INSTRUCTIONS:
 2. Use ONLY citation identifiers listed under ALLOWED CITATION IDENTIFIERS ({allowed_list}).
 3. Do NOT invent document identifiers, locators, page numbers, or unsupported citations.
 4. Every paragraph or claim MUST list exact citation_ids (e.g. ["CIT-1"]) supporting it.
-5. If evidence is missing or insufficient, state this in "insufficient_evidence".
-6. If evidence sources contradict each other, put an explanation in "contradictions".
+5. If evidence is missing or insufficient, say what is missing in "insufficient_evidence".
+   Otherwise leave that list empty.
+6. If evidence sources contradict each other, explain how in "contradictions".
+   Otherwise leave that list empty.
 
 EXPECTED JSON SCHEMA:
 {{
@@ -120,12 +122,8 @@ EXPECTED JSON SCHEMA:
       "citation_ids": ["CIT-1", "CIT-2"]
     }}
   ],
-  "insufficient_evidence": [
-    "Information missing from provided evidence"
-  ],
-  "contradictions": [
-    "Contradiction between CIT-1 and CIT-2"
-  ]
+  "insufficient_evidence": [],
+  "contradictions": []
 }}
 """
 
@@ -511,6 +509,7 @@ def run_grounded_ask(
         text_may_have_been_sent=text_may_have_been_sent,
         retrieved_citations=retrieved_citations,
         retrieval_diagnostics=retrieval.diagnostics,
+        passages=list(citations_map.values()),
         raw_model_response=raw_response,
         grounded_response=parsed_response.model_dump(mode="json"),
     )

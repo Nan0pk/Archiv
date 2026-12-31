@@ -1,0 +1,168 @@
+"""An answer must show what was checked, and point at what was not."""
+
+from __future__ import annotations
+
+from archiv.answers import (
+    NO_SOURCE_GIVEN,
+    number_sources,
+    own_words,
+    source_labels,
+    statements,
+    things_to_check,
+)
+from archiv.ask_contracts import AskRunResult
+from archiv.ask_view import answer_lines
+from archiv.contracts import Citation, RunStatus, SearchResult
+from archiv.grounding_contracts import GroundedModelResponse
+from archiv.model_adapter import ModelConfig
+
+
+def _passage(text: str, name: str = "lease.txt", **locator: object) -> SearchResult:
+    kind = "xlsx" if "cell" in locator else "text"
+    return SearchResult(
+        text=text,
+        rank=0.0,
+        citation=Citation(
+            segment_id="a" * 64,
+            segment_index=0,
+            object_sha256="b" * 64,
+            source_name=name,
+            media_type="text/plain",
+            kind=kind,
+            locator=dict(locator) or {"line": 1},
+            normalized_path="document.json",
+            normalized_sha256="c" * 64,
+            text_sha256="d" * 64,
+        ),
+    )
+
+
+def _response(*said: tuple[str, list[str]], **rest: list[str]) -> GroundedModelResponse:
+    return GroundedModelResponse.model_validate(
+        {
+            "paragraphs": [
+                {"paragraph_id": f"PAR-{number}", "text": text, "citation_ids": cited}
+                for number, (text, cited) in enumerate(said, 1)
+            ],
+            **rest,
+        }
+    )
+
+
+def _shown(response: GroundedModelResponse, *passages: SearchResult) -> str:
+    result = AskRunResult(
+        run_id="0" * 32,
+        status=RunStatus.SUCCEEDED,
+        query="question",
+        evidence_dir="runs",
+        model=ModelConfig(),
+        text_may_have_been_sent=True,
+        retrieved_citations=[passage.citation for passage in passages],
+        passages=list(passages),
+        grounded_response=response.model_dump(mode="json"),
+    )
+    assert "passages" not in result.model_dump(mode="json")
+    return "\n".join(answer_lines(result))
+
+
+def test_a_statement_without_a_source_says_so() -> None:
+    shown = _shown(_response(("The tenant was evicted.", [])), _passage("Rent is 45,000."))
+
+    assert f"The tenant was evicted. {NO_SOURCE_GIVEN}" in shown
+    assert 'No source given for "The tenant was evicted."' in shown
+    assert "Sources Cited:" not in shown
+    assert "1 passage(s) it did not cite: lease.txt" in shown
+
+
+def test_cited_passages_are_shown_apart_from_the_rest() -> None:
+    shown = _shown(
+        _response(("The rent is Rs 45,000.", ["CIT-2"])),
+        _passage("The flat has two rooms.", "letter.txt"),
+        _passage("Monthly rent: 45000 rupees."),
+    )
+
+    assert "The rent is Rs 45,000. [1]" in shown
+    assert " [1] lease.txt — line 1\n     Monthly rent: 45000 rupees." in shown
+    assert "It cannot check that a passage says what the answer says" in shown
+    assert "1 passage(s) it did not cite: letter.txt" in shown
+    assert "Check These First" not in shown
+    assert "CIT-" not in shown
+
+
+def test_a_number_that_the_cited_passage_lacks_is_pointed_out() -> None:
+    passages = {
+        "CIT-1": _passage("Rent is 45,000.00, due on 05 March 2026."),
+        "CIT-2": _passage("Deposit: 90,000."),
+    }
+    response = _response(
+        ("Rent of 45000 is due on 5 March 2026.", ["CIT-1"]),
+        ("The rent was cut to 5,000 on 14 March 2031.", ["CIT-1"]),
+        ("The deposit is 90,000, twice the rent of 45,000.", ["CIT-1", "CIT-2"]),
+    )
+    remarks = things_to_check(statements(response, passages)[0], passages)
+
+    assert len(remarks) == 1
+    assert "does not contain 5,000 or 14 or 2031" in remarks[0]
+
+
+def test_a_cell_is_checked_and_shown_with_its_row_and_headings() -> None:
+    cells = [
+        _passage(text, "budget.xlsx", sheet="Budget", cell=cell)
+        for cell, text in (
+            ("A1", "Department"),
+            ("B1", "Budget 2026"),
+            ("C1", "Spent"),
+            ("A3", "Security"),
+            ("B3", "780000"),
+            ("C3", "802000"),
+        )
+    ]
+    shown = _shown(
+        _response(("Security spent 802,000 of a 780,000 budget in 2026.", ["CIT-6"])), *cells
+    )
+
+    assert "Department: Security | Budget 2026: 780000 | Spent: 802000" in shown
+    assert "Check These First" not in shown
+
+
+def test_labels_typed_by_the_model_cannot_pass_for_checked_ones() -> None:
+    passages = {"CIT-1": _passage("Rent is 45,000.", "lease.txt")}
+
+    assert own_words("Evicted. [2]", passages) == "Evicted. (2)"
+    assert own_words("Evicted. [CIT-1, CIT-9]", passages) == "Evicted. (lease.txt, CIT-9)"
+    assert own_words("CIT-1 says so.", passages) == "lease.txt says so."
+
+
+def test_numbering_follows_the_passages_and_repeats_are_dropped() -> None:
+    passages = {f"CIT-{number}": _passage("x") for number in range(1, 12)}
+    response = _response(("First.", ["CIT-10", "CIT-2"]), ("Second.", ["CIT-2"]))
+    response.claims = GroundedModelResponse.model_validate(
+        {
+            "claims": [
+                {"claim_id": "CLM-1", "statement": "Second.", "citation_ids": ["CIT-2"]},
+                {"claim_id": "CLM-2", "statement": "Third.", "citation_ids": []},
+            ]
+        }
+    ).claims
+    paragraphs, claims = statements(response, passages)
+    numbers = number_sources([*paragraphs, *claims])
+
+    assert numbers == {"CIT-2": 1, "CIT-10": 2}
+    assert [source_labels(item, numbers) for item in paragraphs] == [" [1] [2]", " [1]"]
+    assert [item.text for item in claims] == ["Third."]
+
+
+def test_an_answer_that_admits_a_gap_says_so_at_the_top() -> None:
+    response = _response(("Signed in May.", ["CIT-1"]), insufficient_evidence=["No such treaty."])
+    shown = _shown(response, _passage("The lease was signed in May."))
+
+    assert shown.startswith("Answer (the model also says that something is missing, see below):")
+
+
+def test_an_empty_answer_says_that_nothing_was_found() -> None:
+    shown = _shown(
+        _response(insufficient_evidence=["No phone number in CIT-1."]), _passage("Rent is 45,000.")
+    )
+
+    assert "No answer was found in your documents." in shown
+    assert "- No phone number in lease.txt." in shown

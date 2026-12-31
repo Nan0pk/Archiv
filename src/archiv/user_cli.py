@@ -20,6 +20,7 @@ from uuid import uuid4
 import typer
 from pydantic import BaseModel
 
+from archiv.ask_view import answer_lines
 from archiv.contracts import (
     IngestionResult,
     NormalizedDocument,
@@ -886,7 +887,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         ] = False,
         json_output: Annotated[bool, typer.Option("--json")] = False,
     ) -> None:
-        """Ask a grounded question over ingested evidence and receive a citation-verified answer."""
+        """Ask a question; get an answer with the passages it cites, for you to compare."""
 
         try:
             run_result = run_grounded_ask(query, home=home, max_sources=max_sources)
@@ -939,45 +940,8 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
 
         typer.echo(f"Question: {query}")
         typer.echo("")
-        grounded = run_result.grounded_response
-        if grounded:
-            paragraphs = cast(list[dict[str, object]], grounded.get("paragraphs", []))
-            claims = cast(list[dict[str, object]], grounded.get("claims", []))
-            if paragraphs:
-                typer.echo("Answer:")
-                for p in paragraphs:
-                    cids_raw = cast(list[str], p.get("citation_ids", []))
-                    cids = ", ".join(cids_raw)
-                    cid_str = f" [{cids}]" if cids else ""
-                    typer.echo(f"  {p.get('text', '')}{cid_str}")
-                typer.echo("")
-
-            if claims:
-                typer.echo("Key Claims:")
-                for c in claims:
-                    cids_raw = cast(list[str], c.get("citation_ids", []))
-                    cids = ", ".join(cids_raw)
-                    cid_str = f" [{cids}]" if cids else ""
-                    typer.echo(f"  - {c.get('statement', '')}{cid_str}")
-                typer.echo("")
-
-            insufficient = cast(list[str], grounded.get("insufficient_evidence", []))
-            if insufficient:
-                typer.echo("Missing / Insufficient Evidence:")
-                for item in insufficient:
-                    typer.echo(f"  - {item}")
-                typer.echo("")
-
-            contradictions = cast(list[str], grounded.get("contradictions", []))
-            if contradictions:
-                typer.echo("Contradictions Between Sources:")
-                for item in contradictions:
-                    typer.echo(f"  - {item}")
-                typer.echo("")
-
-        typer.echo("Verified Sources:")
-        for idx, citation in enumerate(run_result.retrieved_citations, start=1):
-            typer.echo(f" [{idx}] {citation.source_name} — {_locator_text(citation.locator)}")
+        for line in answer_lines(run_result):
+            typer.echo(line)
 
         if explain_retrieval:
             _emit_retrieval_explanation(run_result.retrieval_diagnostics)
@@ -1019,7 +983,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         ] = False,
         json_output: Annotated[bool, typer.Option("--json")] = False,
     ) -> None:
-        """Create and independently verify a cited DOCX report for a user objective."""
+        """Write a Word report on a request, with its sources and their exact text."""
 
         layout = ArchivLayout.resolve(home)
         layout.ensure()
@@ -1056,7 +1020,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             if result.output_path is None:
                 raise RuntimeError("successful report run did not record an output path")
         except (OSError, RuntimeError, ValueError) as error:
-            typer.echo(f"report failed: {error}", err=True)
+            typer.echo(f"report failed: {_error_reason(error)}", err=True)
             raise typer.Exit(code=1) from error
         finally:
             task_path.unlink(missing_ok=True)
@@ -1072,7 +1036,13 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             return
         typer.echo(f"Report: {result.output_path}")
         typer.echo(f"Citations: {result.citation_count}")
-        typer.echo("Verified: yes")
+        if result.model.adapter == "disabled" or deterministic:
+            typer.echo("Verified: yes")
+        else:
+            typer.echo(
+                "Verified: yes, the sources exist and are unchanged. An AI model wrote the "
+                "findings; compare them with the sources before you rely on them."
+            )
         if explain_retrieval:
             _emit_retrieval_explanation(result.retrieval_diagnostics)
         typer.echo(f"Run: {result.run_id}")

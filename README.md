@@ -499,9 +499,9 @@ an empty library somewhere else.
 | `archiv setup` | Guided first run: choose the library location, add documents, pick a model. |
 | `archiv add SOURCE` | Add supported files and immediately refresh the local search index. |
 | `archiv find QUERY` | Find exact text and show readable, independently validated citations. |
-| `archiv ask QUERY` | Ask a grounded question over ingested evidence and receive a citation-verified answer. |
+| `archiv ask QUERY` | Ask a question; get an answer with the passages it cites, for you to compare. |
 | `archiv source [OBJECT_SHA256]` | Locate one independently verified preserved source without opening it. |
-| `archiv report QUERY` | Create and independently verify a cited DOCX report for a user objective. |
+| `archiv report QUERY` | Write a Word report on a request, with its sources and their exact text. |
 | `archiv status` | Show the useful state of the local archive without changing it. |
 | `archiv ui` | Open Archiv's task-oriented desktop application. |
 
