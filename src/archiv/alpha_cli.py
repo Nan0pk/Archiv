@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
+from zipfile import BadZipFile
 
 import typer
 from pydantic import BaseModel
@@ -127,10 +129,18 @@ def register_alpha_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]
     ) -> None:
         """Restore durable state into an empty home and rebuild search indexes."""
 
-        _emit_restore(
-            restore_archive(archive_path, home=home, replace=replace),
-            json_output=json_output,
-        )
+        try:
+            restored = restore_archive(archive_path, home=home, replace=replace)
+        except (BadZipFile, zlib.error) as error:
+            typer.echo(
+                f"restore failed: this file is damaged or is not an Archiv backup ({error})",
+                err=True,
+            )
+            raise typer.Exit(code=1) from error
+        except (OSError, RuntimeError, ValueError) as error:
+            typer.echo(f"restore failed: {error}", err=True)
+            raise typer.Exit(code=1) from error
+        _emit_restore(restored, json_output=json_output)
 
     return (
         sample_vault_command,

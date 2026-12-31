@@ -13,7 +13,6 @@ import shutil
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.request import urlopen
 
 from pydantic import ValidationError
 
@@ -21,6 +20,7 @@ from archiv.model_adapter import (
     ModelConfig,
     build_model_adapter,
     load_model_config,
+    open_loopback,
     save_model_config,
 )
 from archiv.storage.layout import ArchivLayout
@@ -119,7 +119,7 @@ def detect_loopback_models(timeout: float = 0.15) -> tuple[tuple[str, str, str],
     found: list[tuple[str, str, str]] = []
     for endpoint, label in LOOPBACK_CANDIDATES:
         try:
-            with urlopen(endpoint + "/v1/models", timeout=timeout) as response:  # noqa: S310
+            with open_loopback(endpoint + "/v1/models", timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             for item in payload.get("data", []):
                 if isinstance(item.get("id"), str):

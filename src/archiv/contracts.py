@@ -124,6 +124,14 @@ class ProcessingEvidence(StrictModel):
     error: str | None = None
 
 
+class SkippedMember(StrictModel):
+    """A file inside a ZIP, tar or PDF that was left out, and why."""
+
+    name: str  # path inside the container, e.g. "inner.zip/notes.xyz"
+    kind: Literal["unsupported", "unreadable"]
+    reason: str
+
+
 class IngestionResult(StrictModel):
     """Successful ingestion result backed by durable storage and processing rows."""
 
@@ -137,6 +145,7 @@ class IngestionResult(StrictModel):
     derived_root: str
     source_hash_unchanged: bool
     processing: list[ProcessingEvidence]
+    skipped_members: list[SkippedMember] = Field(default_factory=list[SkippedMember])
 
 
 class Citation(StrictModel):
@@ -182,13 +191,17 @@ class RetrievalSelection(StrictModel):
     rank: float
     score: float
     matched_queries: list[str] = Field(default_factory=lambda: list[str]())
+    role: Literal["best", "match", "context"] = "best"
+    """The best match in its document, another match there, or text around one of them."""
+    part: tuple[int, int] | None = None
+    """Where the part that was sent starts and ends, if the passage was too long to send whole."""
 
 
 class RetrievalDiagnostics(StrictModel):
     """Versioned local diagnostics for one natural-language retrieval decision."""
 
     schema_version: str = "1"
-    strategy_version: str = "deterministic-literal-expansion-v1"
+    strategy_version: str = "deterministic-literal-expansion-v2"
     original_objective: str
     derived_terms: list[str] = Field(default_factory=lambda: list[str]())
     triggered_concepts: list[str] = Field(default_factory=lambda: list[str]())
@@ -199,6 +212,8 @@ class RetrievalDiagnostics(StrictModel):
     candidate_count: int = Field(ge=0)
     selected_count: int = Field(ge=0)
     selections: list[RetrievalSelection] = Field(default_factory=lambda: list[RetrievalSelection]())
+    sources_left_out: list[str] = Field(default_factory=lambda: list[str]())
+    """Documents that were picked but did not fit into a question of this length."""
 
 
 class EvidenceRetrieval(StrictModel):

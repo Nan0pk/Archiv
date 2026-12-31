@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from PIL import Image
 from pypdf import PdfReader
 
+from archiv.answers import NO_SOURCE_GIVEN
 from archiv.contracts import FileEvidence
 from archiv.hashing import file_evidence, sha256_bytes, sha256_file
 from archiv.report_contracts import (
@@ -23,9 +25,15 @@ from archiv.report_contracts import (
     ReportManifest,
     ReportValidation,
 )
-from archiv.reports.formatting import format_locator
-from archiv.search import read_source_excerpt, validate_citation
-from archiv.storage.layout import ArchivLayout
+from archiv.reports.formatting import format_locator, places_by_document
+from archiv.search import CitationChecker
+
+MODEL_FINDINGS = "2"
+"""The manifest's `schema_version` when a model wrote the findings in its own words."""
+ALSO_SENT = "Also Sent to the Model"
+"""The section that lists what the model was given but did not cite."""
+
+_TRAILING_LABELS = re.compile(r"(?: \[\d+\])+$")
 
 REQUIRED_MEMBERS = {
     "[Content_Types].xml",
@@ -43,6 +51,49 @@ def _document_content(path: Path) -> tuple[str, list[str]]:
         for row in table.rows:
             blocks.extend(cell.text for cell in row.cells)
     return "\n".join(blocks), paragraph_texts
+
+
+def _sections(path: Path) -> dict[str, list[str]]:
+    """Body paragraphs under each top-level heading, without headings and bullet lists."""
+
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for paragraph in open_document(str(path)).paragraphs:
+        style = (paragraph.style.name if paragraph.style is not None else "") or ""
+        if style == "Heading 1":
+            current = paragraph.text
+        elif not style.startswith(("Heading", "List")) and paragraph.text.strip():
+            sections.setdefault(current, []).append(paragraph.text)
+    return sections
+
+
+def _check_model_findings(
+    manifest: ReportManifest, sections: dict[str, list[str]], errors: list[str]
+) -> None:
+    """The rules for findings that a model wrote in its own words.
+
+    Every statement ends with the label of a listed source or says that it has none, every
+    listed source is cited, and the exact text of every listed source is in the appendix.
+    Whatever else the model was given is listed as well.
+    """
+
+    listed = {f"[{source.number}]" for source in manifest.sources}
+    cited: set[str] = set()
+    for statement in sections.get("Findings", []):
+        ending = _TRAILING_LABELS.search(statement)
+        labels = set(ending.group().split()) if ending else set[str]()
+        if not labels and not statement.endswith(NO_SOURCE_GIVEN):
+            errors.append(f"finding has neither a source nor a warning: {statement[:60]!r}")
+        if labels - listed:
+            errors.append(f"finding cites a source that is not listed: {sorted(labels - listed)}")
+        cited |= labels
+    for source in manifest.sources:
+        if f"[{source.number}]" not in cited:
+            errors.append(f"inline citation [{source.number}] missing from its finding")
+        if not any(source.excerpt in text for text in sections.get("Source Appendix", [])):
+            errors.append(f"citation {source.number} excerpt missing from appendix")
+    if places_by_document(manifest.also_sent) != sections.get(ALSO_SENT, []):
+        errors.append("the list of what else was sent to the model does not match the manifest")
 
 
 def _render_docx(path: Path, output_dir: Path) -> Path:
@@ -195,17 +246,20 @@ def validate_report(
     if "Model ran on:" not in text:
         errors.append("DOCX does not state where the model ran")
 
-    layout = ArchivLayout.resolve(home)
+    model_findings = manifest.schema_version == MODEL_FINDINGS
+    if model_findings:
+        _check_model_findings(manifest, _sections(docx_path), errors)
+
+    checker = CitationChecker(home)
     for source in manifest.sources:
-        validation = validate_citation(source.citation, home=home)
+        validation = checker.check(source.citation)
         if not validation.valid:
             errors.append(f"citation {source.number} is invalid: " + "; ".join(validation.errors))
             continue
-        excerpt = read_source_excerpt(source.citation, home=home)
-        if excerpt != source.excerpt:
+        if sha256_bytes(source.excerpt.encode("utf-8")) != source.citation.text_sha256:
             errors.append(f"citation {source.number} excerpt does not match source evidence")
         marker = f"[{source.number}]"
-        if not any(
+        if not model_findings and not any(
             source.excerpt in paragraph and marker in paragraph for paragraph in paragraph_texts
         ):
             errors.append(f"inline citation {marker} missing from its finding")
@@ -216,9 +270,6 @@ def validate_report(
         expected_locator = format_locator(source.citation.locator)
         if expected_locator not in text:
             errors.append(f"citation {source.number} locator missing from appendix")
-        original = layout.original_path(source.citation.object_sha256)
-        if not original.is_file() or sha256_file(original) != source.citation.object_sha256:
-            errors.append(f"citation {source.number} canonical source changed or is missing")
 
     if render and not errors:
         destination = evidence_dir or docx_path.with_suffix("")

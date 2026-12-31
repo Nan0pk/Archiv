@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Privacy
+
+- **If your computer uses a web proxy, update.** With `http_proxy` set, questions for the
+  model on your own computer, with the passages they need, were sent to that proxy instead.
+  Archiv now goes straight to the model and refuses to be redirected. What was affected, and
+  what to do on 0.1.0a7 or earlier: `docs/known-issues.md`.
+
+### Questions and reports
+
+- The model is now given enough of each document to answer from. Before, it got exactly one
+  passage per document, which is often one line or one spreadsheet cell: the heading above
+  the answer, or the word "Security" without the amount beside it. Now a match comes with its
+  table row and column headings, or the lines around it, and a document may supply several
+  matches. On a new set of everyday questions, the text sent held 20 of 23 needed facts
+  instead of 7 (`docs/field-trial.md`).
+- `report` now works with an answer in the model's own words. Before, it failed unless the
+  model copied every passage word for word. The report numbers only the sources the model
+  cited, and each label is tied to its passage when it is written.
+- `ask` and `report` say plainly what was checked: that a cited passage exists and is
+  unchanged, not that it says what the answer says. `ask` prints the cited passage under the
+  answer; a report has it in its appendix. For a table cell, both show the part of its row
+  that was sent. They mark a statement without a source, and a number that Archiv did not find
+  in the cited passage. Passages the model did not cite are no longer listed as "Verified
+  Sources", but both still name everything that was sent. A label or a heading typed by the
+  model itself can no longer pass for one of Archiv's.
+- `report --deterministic` finds a request in ordinary words, not only an exact phrase.
+- The question sent to the model is kept short enough for a small model. Eight full PDF pages
+  used to be sent whole, more than Ollama keeps by default on an ordinary computer, and the
+  end was cut off without a word. A long passage is now cut to the part that matters, marked
+  with "…".
+- Questions about large spreadsheets are much faster: 1.3 seconds instead of 38 before the
+  model is asked, for a sheet of 5,000 rows. The stored files were read again for every match.
+
 ### First-run setup
 
 - New `archiv setup` asks where to keep the library, which documents to add, and which AI
@@ -51,6 +84,11 @@
   every page, and a copy of a file already added, used to be counted although nothing was
   lost; a picture whose text reading failed used to be counted as fully searchable. `archiv
   status` still counts the old way; see `docs/known-issues.md`.
+- `archiv add` names the files it leaves out from inside a ZIP, a tar or a PDF's attachments
+  (`papers.zip/data.xyz`), with the reason. A damaged file inside no longer makes the whole
+  ZIP count as not added: the rest is added. Before, unread files were skipped without a word.
+- Files from inside a ZIP, tar or PDF added to a library that already had a search index can
+  be found straight away. Before, they were stored but not put in the index.
 - A damaged PDF no longer prints a bare library warning such as `EOF marker not found` before
   Archiv's own output.
 - Running `archiv setup` again no longer says "No documents added yet" when the library
@@ -62,6 +100,17 @@
   first.
 - Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
   instead of naming the maintainers' test console.
+- `archiv restore` says that a backup is damaged, instead of showing a crash report.
+- The installer switches to a new version only after that version has run. When installing
+  the same version again fails, it puts the old copy back. Before, that copy was deleted first,
+  so a failed download left you without a working program.
+- Pictures inside a ZIP, tar or PDF now reach an existing picture index. Before, similar-picture
+  search missed them until the index was rebuilt.
+
+### Search
+
+- `archiv find` says when `--limit` cut the list (`Showing 20 of 1,687 matches.`) instead of
+  `Found 20 verified match(es)`. With `--json` the same note goes to standard error.
 
 ### PDF reading
 

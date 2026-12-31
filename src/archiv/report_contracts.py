@@ -31,6 +31,8 @@ class ReportManifest(StrictModel):
     """Sidecar provenance tying a DOCX to exact Archiv sources."""
 
     schema_version: str = "1"
+    """"2" for findings written by a model, which are held to other rules (see
+    `archiv.reports.validation`). A report made before that rule existed keeps its "1"."""
     report_id: str
     title: str
     query: str
@@ -48,6 +50,9 @@ class ReportManifest(StrictModel):
     model_provenance: str = Field(min_length=1)
     """Where that model ran: `local-loopback`, `remote-evaluation`, or `none`."""
     sources: list[ReportSource] = Field(min_length=1)
+    also_sent: list[Citation] = Field(default_factory=lambda: list[Citation]())
+    """Passages the model was given but did not cite. The DOCX lists them too, because a
+    report must not hide what was sent, least of all to a computer somewhere else."""
 
 
 class ReportValidation(StrictModel):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from archiv import __version__ as ARCHIV_VERSION
@@ -108,6 +109,67 @@ def test_fedora_installer_local_source_and_upgrade(tmp_path: Path) -> None:
 
     current_symlink = prefix / "current"
     assert current_symlink.resolve() == (prefix / "versions" / ARCHIV_VERSION).resolve()
+
+
+def test_a_failed_install_keeps_the_version_you_had(tmp_path: Path) -> None:
+    installed = tmp_path / "archiv-alpha" / "versions" / "9.9.9"
+    installed.mkdir(parents=True)
+    (installed / "marker.txt").write_text("working copy", encoding="utf-8")
+    broken = tmp_path / "broken-source"
+    broken.mkdir()
+    (broken / "pyproject.toml").write_text(
+        '[project]\nname = "archiv-core"\nversion = "9.9.9"\n[build-system]\nrequires = "wrong"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--source", str(broken), "--skip-system-packages"]
+        + ["--prefix", str(tmp_path / "archiv-alpha"), "--bin-dir", str(tmp_path / "bin")],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode != 0
+    assert "The version you had is still in place" in result.stderr
+    assert (installed / "marker.txt").read_text(encoding="utf-8") == "working copy"
+    assert [path.name for path in installed.parent.iterdir()] == ["9.9.9"]
+
+
+def test_an_upgrade_that_does_not_run_leaves_the_old_version_in_use(tmp_path: Path) -> None:
+    prefix = tmp_path / "archiv-alpha"
+    old = prefix / "versions" / "9.9.8"
+    old.mkdir(parents=True)
+    (prefix / "current").symlink_to(old)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "archiv-core"\nversion = "9.9.9"\n', encoding="utf-8"
+    )
+    # A stand-in for python3: the environment it makes has an `archiv` that always fails.
+    fake = tmp_path / "fake-bin" / "python3"
+    fake.parent.mkdir()
+    fake.write_text(
+        '#!/bin/bash\nif [[ "$1 $2" == "-m venv" ]]; then\n'
+        '  mkdir -p "$3/bin"\n'
+        "  printf '#!/bin/bash\\nexit 0\\n' > \"$3/bin/python\"\n"
+        "  printf '#!/bin/bash\\nexit 1\\n' > \"$3/bin/archiv\"\n"
+        '  chmod +x "$3"/bin/*\nelse\n'
+        f'  exec "{sys.executable}" "$@"\nfi\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--source", str(source), "--skip-system-packages"]
+        + ["--prefix", str(prefix), "--bin-dir", str(tmp_path / "bin")],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"},
+        timeout=300,
+    )
+
+    assert result.returncode != 0
+    assert "does not run, so it was not put to use" in result.stderr
+    assert (prefix / "current").resolve() == old
 
 
 def _requested_urls(tmp_path: Path, ref: str) -> list[str]:

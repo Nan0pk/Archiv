@@ -1,5 +1,25 @@
 # Known issues
 
+## An answer can still say something its source does not
+
+- **What Archiv checks:** that every passage an answer cites was really given to the model,
+  exists in your library, and is unchanged since you added it.
+- **What it does not check:** that the passage says what the model claims. A small model on
+  your own computer does get this wrong. Asked about things that were not in a real
+  collection, one invented an answer and cited real passages for it in 2 of 8 runs
+  ([notes, section 2.2](field-notes-2026-08-24-real-world-corpus-retest.md)).
+- **What helps:** `ask` prints each cited passage beside the answer, and a report has them in
+  its appendix. Both mark a statement that has no source, and a number that Archiv did not
+  find in the cited passage. Those marks find some mistakes, not all: a wrong statement
+  without a number, or with a number that is also in the passage, is not noticed. Of a long
+  page only the relevant part is sent, but the number is looked for in the whole page. In a
+  table without headings, an amount in the first row can pass as the cell's own when it looks
+  like a heading, such as "Rs 4500" or "2000 GBP". One or two digits straight after a letter
+  ("Q1", "EUR15") are not checked.
+- A number can also be marked although it is there in another form: 2026 when the passage
+  says "12.2026", or 450 when a line of data says "Alice,450,200".
+- Compare the passage with the answer before you rely on it.
+
 ## Diagnostics export
 
 - Schema `1` reports aggregate counts, not which document failed. This is intentional;
@@ -776,23 +796,12 @@ this is for the owner to decide. Folding on the search side cannot undo reversed
   forms (which NFKC folds), there are no bounding boxes, and its words agree with PDFium's only
   0.74.
 
-## The desktop window's command schema does not work with Typer 0.29, so Typer is held below it
+## Typer 0.29 broke the desktop window's command forms (fixed)
 
-Typer 0.29.0 (released 9 November 2026) stopped giving each command parameter a `type` object
-and keeps the information in a `type_descriptor` (its `annotation`, such as `pathlib.Path`)
-instead. `src/archiv/ui/console_schema.py` reads `parameter.type` to decide whether a parameter
-is a path, a choice, a number or a switch, so with 0.29 every parameter looked like plain text.
-Six tests in `tests/test_ui_console.py` failed on a clean install (for example a path argument
-read as text, and a choice read as text), which would also have made the desktop diagnostic
-console offer text boxes where it should offer file pickers and drop-downs. The ordinary
-commands were not affected: the failure was in how the window reads them.
-
-**What was done.** `pyproject.toml` now asks for `typer>=0.12,<0.29`. On the 0.28 that main was
-green with, the six tests pass. With 0.29 installed in a separate environment they fail as
-described; that was reproduced, not guessed.
-
-**What is not done.** `console_schema.py` has not been taught to read `type_descriptor`, so
-Archiv cannot yet use Typer 0.29 or later. Until it does, installs stay on 0.28.
+Typer 0.29.0 (released 9 November 2026) changed how a command describes its options, so the
+desktop window's console showed plain text boxes where file pickers and drop-downs belong.
+Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read both forms
+([#294](https://github.com/Nan0pk/Archiv/pull/294)). It now allows `typer>=0.12,<0.30`.
 
 ## Memory: building without a model over a collection that was read by a model
 
@@ -919,6 +928,25 @@ Archiv cannot yet use Typer 0.29 or later. Until it does, installs stay on 0.28.
   hidden folder can still fail; install Tesseract, Poppler, LibreOffice and `resvg` from
   Fedora packages. In 0.1.0a7 (released before this fix) every tool under those folders
   fails.
+
+## Questions for the local model went to a web proxy when one was set (fixed after 0.1.0a7)
+
+- With `http_proxy` set, `archiv ask`, `archiv report`, `archiv model test` and
+  `archiv model calibrate` sent their request to that proxy instead of straight to the model
+  on this computer. The proxy received the question, the file names and the passages. If it
+  answered, Archiv showed that answer as coming from "a model running on this machine". The
+  search for local models in `archiv setup` and the desktop app went through the proxy too.
+- It did not happen when `no_proxy` listed `127.0.0.1` (or whichever address the model was
+  configured with) exactly. Writing it as `127.0.0.0/8` did not help: Python does not read
+  address ranges there.
+- Archiv now opens the address directly: proxy settings are ignored, and a redirect from the
+  local server is refused. Checked with a stand-in proxy and a stand-in model on one machine,
+  before and after (`tests/test_local_model_is_direct.py`). The hosted model of an
+  [evaluation archive](../README.md#testing-with-an-online-model) still uses the proxy settings, as
+  reaching the internet may need them.
+- **On 0.1.0a7 or earlier**, if your computer uses a web proxy, add `127.0.0.1` to `no_proxy`
+  before using any command that asks a model.
+
 ## Plain text that is not UTF-8 is refused
 
 - A `.txt` or `.md` file must decode as UTF-8; anything else is refused, as before. In a
@@ -959,3 +987,9 @@ Archiv cannot yet use Typer 0.29 or later. Until it does, installs stay on 0.28.
   is not canonical for the object", and adding new files does not repair it. Moving an
   archive works through `archiv backup` and `archiv restore` into the new folder, which
   rewrites the recorded paths and rebuilds the index (checked on 2026-11-18).
+
+## Adding the same ZIP, tar or PDF again does not repeat what was left out of it
+
+- A container that was already added is not opened again, so the second `archiv add` reports
+  it as a duplicate and does not name the files left out the first time. `archiv add
+  --rebuild-derived` opens it again and names them.

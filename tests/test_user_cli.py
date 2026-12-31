@@ -254,3 +254,13 @@ def test_add_does_not_flag_a_duplicate_as_degraded(tmp_path: Path) -> None:
     assert payload_json["problems"] == []
     status = runner.invoke(app, ["status", "--home", str(home), "--json"])
     assert json.loads(status.output)["ingestions"]["degraded"] == 1
+
+
+def test_restoring_a_damaged_backup_says_so_in_plain_words(tmp_path: Path) -> None:
+    damaged = tmp_path / "backup.zip"
+    damaged.write_bytes(b"PK\x03\x04 cut off")
+    result = runner.invoke(app, ["restore", str(damaged), "--home", str(tmp_path / "home")])
+
+    assert result.exit_code == 1
+    assert "restore failed: this file is damaged or is not an Archiv backup" in result.output
+    assert "Traceback" not in result.output

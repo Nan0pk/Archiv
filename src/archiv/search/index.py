@@ -157,6 +157,28 @@ def rebuild_search_index(*, home: Path | None = None) -> SearchIndexBuild:
     )
 
 
+def with_contained(layout: ArchivLayout, digests: Iterable[str]) -> list[str]:
+    """The digests, plus everything added from inside them (ZIP members, PDF attachments)."""
+
+    found = set(str(digest) for digest in digests)
+    with sqlite3.connect(layout.database) as connection:
+        for digest in list(found):
+            rows = connection.execute(
+                """
+                WITH RECURSIVE inside(sha256) AS (
+                    SELECT child_sha256 FROM containment WHERE parent_sha256 = ?
+                    UNION
+                    SELECT c.child_sha256 FROM containment AS c
+                    JOIN inside ON c.parent_sha256 = inside.sha256
+                )
+                SELECT sha256 FROM inside
+                """,
+                (digest,),
+            ).fetchall()
+            found.update(str(row[0]) for row in rows)
+    return sorted(found)
+
+
 def update_search_index(
     new_digests: Iterable[str] | None = None,
     *,
@@ -188,7 +210,7 @@ def update_search_index(
                 return rebuild_search_index(home=home)
 
             if new_digests is not None:
-                candidate_digests = sorted(set(str(d) for d in new_digests))
+                candidate_digests = with_contained(layout, new_digests)
             else:
                 with sqlite3.connect(layout.database) as source_connection:
                     source_connection.row_factory = sqlite3.Row

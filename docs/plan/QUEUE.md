@@ -96,6 +96,6 @@ A real detector, name candidates only from evidence a user can open, and entity 
 
 ---
 
-38 steps across 5 phases. Every step must be completable
+40 steps across 5 phases. Every step must be completable
 in one session; if one turns out not to be, split it in `queue.json`, note the
 split in the PR, and carry on.

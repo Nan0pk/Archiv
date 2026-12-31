@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 from archiv.ask_contracts import AskRunResult
-from archiv.contracts import Citation, RunStatus, SearchResult
+from archiv.contracts import Citation, RetrievalSelection, RunStatus, SearchResult
 from archiv.cost_control import SpendRefusedError, decide_spend, summarise_spend
 from archiv.evaluation_config import EvaluationNotEnabledError, check_evaluation_opt_in
 from archiv.grounding_contracts import GroundedModelResponse
@@ -22,24 +23,64 @@ from archiv.model_adapter import (
     usage_payload,
 )
 from archiv.reports.formatting import format_locator
-from archiv.search import read_source_excerpt, retrieve_evidence, validate_citation
+from archiv.search import CitationChecker, retrieve_evidence
+from archiv.search.cells import cell_position, column_letters
 from archiv.storage.layout import ArchivLayout
 from archiv.structured_output import request_grounded_response
 
 
-def build_grounding_prompt(query: str, citations: dict[str, SearchResult]) -> str:
+def shown_text(text: str, part: tuple[int, int] | None) -> str:
+    """The part of a passage that was sent, with … where something was left out."""
+
+    if part is None:
+        return text
+    start, end = part
+    return ("… " if start else "") + text[start:end] + (" …" if end < len(text) else "")
+
+
+def _evidence_text(
+    citations: dict[str, SearchResult], selections: Sequence[RetrievalSelection] = ()
+) -> str:
+    """Lay the passages out by document, with the cells of one table row on one line."""
+
+    parts = {selection.segment_id: selection.part for selection in selections}
+    lines: list[str] = []
+    document: str | None = None
+    row: tuple[str, int] | None = None
+    for citation_id, result in citations.items():
+        citation = result.citation
+        if citation.object_sha256 != document:
+            lines += ["", f"Document: {citation.source_name}"]
+            document, row = citation.object_sha256, None
+        cell = cell_position(citation.locator, citation.kind)
+        if cell is None:
+            row = None
+            text = shown_text(result.text, parts.get(citation.segment_id))
+            # Later lines of a passage are indented, so its text cannot pass for a label.
+            text = text.replace("\n", "\n  ")
+            lines.append(f"[{citation_id}] ({format_locator(citation.locator)}) {text}")
+            continue
+        entry = f"{column_letters(cell.column)} [{citation_id}] {' '.join(result.text.split())}"
+        if (cell.table, cell.row) == row:
+            lines[-1] += f" | {entry}"
+        else:
+            row = (cell.table, cell.row)
+            lines.append(f"Table {cell.table}, row {cell.row}: {entry}")
+    return "\n".join(lines).strip()
+
+
+def build_grounding_prompt(
+    query: str,
+    citations: dict[str, SearchResult],
+    selections: Sequence[RetrievalSelection] = (),
+) -> str:
     """Construct bounded evidence package and task instructions for the local model."""
 
-    evidence_lines: list[str] = []
-    for citation_id, result in citations.items():
-        locator_str = format_locator(result.citation.locator)
-        evidence_lines.append(
-            f"[{citation_id}] Source: {result.citation.source_name} ({locator_str})\n"
-            f"Excerpt: {result.text}"
-        )
-
-    evidence_text = "\n\n".join(evidence_lines) or "No relevant evidence found."
-    allowed_list = ", ".join(sorted(citations.keys())) or "None"
+    evidence_text = _evidence_text(citations, selections) or "No relevant evidence found."
+    identifiers = list(citations)
+    allowed_list = ", ".join(identifiers) or "None"
+    if len(identifiers) > 3:
+        allowed_list = f"{identifiers[0]} to {identifiers[-1]}"
 
     return f"""You are Archiv's grounded evidence synthesis assistant.
 Your task is to answer the user's objective or question using ONLY the provided evidence citations.
@@ -59,8 +100,10 @@ STRICT INSTRUCTIONS:
 2. Use ONLY citation identifiers listed under ALLOWED CITATION IDENTIFIERS ({allowed_list}).
 3. Do NOT invent document identifiers, locators, page numbers, or unsupported citations.
 4. Every paragraph or claim MUST list exact citation_ids (e.g. ["CIT-1"]) supporting it.
-5. If evidence is missing or insufficient, state this in "insufficient_evidence".
-6. If evidence sources contradict each other, put an explanation in "contradictions".
+5. If evidence is missing or insufficient, say what is missing in "insufficient_evidence".
+   Otherwise leave that list empty.
+6. If evidence sources contradict each other, explain how in "contradictions".
+   Otherwise leave that list empty.
 
 EXPECTED JSON SCHEMA:
 {{
@@ -79,12 +122,8 @@ EXPECTED JSON SCHEMA:
       "citation_ids": ["CIT-1", "CIT-2"]
     }}
   ],
-  "insufficient_evidence": [
-    "Information missing from provided evidence"
-  ],
-  "contradictions": [
-    "Contradiction between CIT-1 and CIT-2"
-  ]
+  "insufficient_evidence": [],
+  "contradictions": []
 }}
 """
 
@@ -283,19 +322,15 @@ def run_grounded_ask(
     retrieved_citations: list[Citation] = []
     errors: list[str] = []
 
+    # A new checker, so every file is read again rather than taken from the search above.
+    checker = CitationChecker(layout.root)
     for index, res in enumerate(retrieval.results, start=1):
         cid = f"CIT-{index}"
-        validation = validate_citation(res.citation, home=layout.root)
+        validation = checker.check(res.citation, res.text)
         if not validation.valid:
             errors.append(
                 f"retrieved source {res.citation.source_name} failed citation validation: "
                 + "; ".join(validation.errors)
-            )
-            continue
-        excerpt = read_source_excerpt(res.citation, home=layout.root)
-        if excerpt != res.text:
-            errors.append(
-                f"retrieved source {res.citation.source_name} excerpt mismatch with original"
             )
             continue
         citations_map[cid] = res
@@ -332,7 +367,7 @@ def run_grounded_ask(
         )
         return _finalise(evidence_dir, result, text_may_have_been_sent=text_may_have_been_sent)
 
-    prompt = build_grounding_prompt(query, citations_map)
+    prompt = build_grounding_prompt(query, citations_map, retrieval.diagnostics.selections)
     _write_json(
         evidence_dir / "request.json",
         {
@@ -474,6 +509,7 @@ def run_grounded_ask(
         text_may_have_been_sent=text_may_have_been_sent,
         retrieved_citations=retrieved_citations,
         retrieval_diagnostics=retrieval.diagnostics,
+        passages=list(citations_map.values()),
         raw_model_response=raw_response,
         grounded_response=parsed_response.model_dump(mode="json"),
     )

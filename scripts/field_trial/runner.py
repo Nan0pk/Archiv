@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from archiv.contracts import RetrievalDiagnostics
 from archiv.search import retrieve_evidence
 from field_trial.common import (
     PRIVATE_KEYS,
@@ -22,11 +23,13 @@ from field_trial.common import (
     load_benchmark,
     sha256_file,
 )
+from field_trial.everyday import run_everyday_trial
 from field_trial.fixtures import FakeModelServer, generate_public_corpus, source_maps
 from field_trial.scoring import (
     aggregate_results,
     calculate_retrieval_metrics,
     copy_report_artifacts,
+    count_needed_facts,
     facts_exist,
     failure_category,
     json_output,
@@ -36,6 +39,7 @@ from field_trial.scoring import (
     run_command,
     scan_safe_artifacts,
     score_answer,
+    sent_texts,
     validate_structural_citations,
 )
 
@@ -84,14 +88,19 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
             text = str(question["question"])
             package = retrieve_evidence(text, home=home, evidence_limit=limit)
             selected = package.results
-            source_ids = [
-                by_filename.get(item.citation.source_name, "UNKNOWN") for item in selected
-            ]
+            source_ids = list(
+                dict.fromkeys(
+                    by_filename.get(item.citation.source_name, "UNKNOWN") for item in selected
+                )
+            )
             retrieval = calculate_retrieval_metrics(
                 cast(Sequence[str], question["expected_sources"]), source_ids, limit
             )
+            present, needed = count_needed_facts(question, sent_texts(package))
             retrieval.update(
                 {
+                    "needed_facts_present": present,
+                    "needed_fact_count": needed,
                     "derived_query": [
                         variant.query for variant in package.diagnostics.query_variants
                     ],
@@ -162,6 +171,7 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
     after = {path.name: sha256_file(path) for path in corpus.iterdir() if path.is_file()}
     aggregate = aggregate_results(results, float(cast(float, add["duration_ms"])))
     artifacts = copy_report_artifacts(report_payload, home, output)
+    everyday = run_everyday_trial(command, workspace)
     summary: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "mode": "public",
@@ -175,6 +185,7 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
             "purpose": "isolate retrieval and deterministic validators",
         },
         "aggregate": aggregate,
+        "everyday": everyday,
         "defects": list_defects(aggregate),
         "source_navigation": {
             "source_name_available": True,
@@ -388,7 +399,7 @@ def run_private_trial(args: argparse.Namespace) -> dict[str, object]:
     summary = {
         "schema_version": SCHEMA_VERSION,
         "mode": "private-local-sanitized",
-        "retrieval_strategy": "deterministic-literal-expansion-v1",
+        "retrieval_strategy": RetrievalDiagnostics.model_fields["strategy_version"].default,
         "question_count": len(questions),
         "corpus_file_count": len(copied),
         "model_available": model_available,

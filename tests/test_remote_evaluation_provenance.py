@@ -155,7 +155,7 @@ def test_ask_human_output_states_the_answer_is_not_local(
     # Above the answer, not below it. Below is too late to be a warning: by then the
     # reader has already read and believed it.
     assert output.index("NOT A LOCAL ANSWER") < output.index("Question:")
-    assert output.index("NOT A LOCAL ANSWER") < output.index("Verified Sources:")
+    assert output.index("NOT A LOCAL ANSWER") < output.index("Sources Cited:")
 
     assert "Answered by: a model running on computers you do not control" in output
 
@@ -534,7 +534,7 @@ def test_generated_docx_provenance_section_states_the_true_origin(
 
     assert "Model identity: remote-evaluation (a-model-name)" in text
     assert "Model ran on: computers not controlled by the archive owner" in text
-    assert "the text of the sources listed above was sent there" in text
+    assert "the text of the passages listed above, cited or not, was sent there" in text
     assert "Model identity: disabled" not in text
 
 

@@ -1,5 +1,9 @@
 # Archiv public field-trial report
 
+> **An older record.** These figures are for version `0.1.0a5`. How Archiv picks the text it
+> sends to a model has changed since. Newer figures, and what the 22 questions cannot show, are
+> in [the field-trial method](field-trial.md).
+
 ## Scope
 
 Archiv `0.1.0a5` was evaluated against the frozen public-safe corpus of 12 generated documents and 22 machine-readable questions spanning TXT, Markdown, PDF, DOCX, XLSX, and PPTX evidence. The deterministic loopback fixture isolates retrieval, grounding, citation validation, completeness, honesty, reporting, and source-location behavior. It does not measure the quality of an arbitrary real local model.

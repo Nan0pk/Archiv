@@ -20,6 +20,7 @@ from uuid import uuid4
 import typer
 from pydantic import BaseModel
 
+from archiv.ask_view import answer_lines
 from archiv.contracts import (
     IngestionResult,
     NormalizedDocument,
@@ -31,7 +32,7 @@ from archiv.contracts import (
 from archiv.cost_control import SpendLedgerUnreadableError, load_ledger, load_spend_policy
 from archiv.evaluation_config import ENV_OVERRIDE as EVALUATION_ENV_OVERRIDE
 from archiv.grounding import AskEvidenceUnwritableError, run_grounded_ask
-from archiv.images.index import update_image_index
+from archiv.images.index import image_object_digests, update_image_index
 from archiv.ingestion import (
     PreparedCandidate,
     commit_candidate,
@@ -45,8 +46,13 @@ from archiv.ingestion.ledger import now_iso, record_processing
 from archiv.ingestion.summary import IngestionCounts, write_summary
 from archiv.ingestion.visual_ocr import VisualOcrError, pdf_pages_without_text, run_visual_ocr
 from archiv.model_adapter import ModelConfig, load_model_config
-from archiv.search import rebuild_search_index, search_documents, update_search_index
-from archiv.search.index import search_index_path
+from archiv.search import (
+    count_matches,
+    rebuild_search_index,
+    search_documents,
+    update_search_index,
+)
+from archiv.search.index import search_index_path, with_contained
 from archiv.search.schema import connect_index
 from archiv.storage.database import ArchivDatabase
 from archiv.storage.integrity import inspect_home
@@ -206,6 +212,30 @@ def _partial_reason(result: IngestionResult) -> str:
     return "; ".join(lost for item in result.processing if (lost := _lost_text(item, result)))
 
 
+def _left_out(path: Path, result: IngestionResult) -> list[AddProblem]:
+    """The files inside an added ZIP, tar or PDF that were not added, as `add` reports them."""
+
+    problems: list[AddProblem] = []
+    for member in result.skipped_members:
+        inside = path / member.name
+        if member.kind == "unsupported" and not _is_supported_path(inside):
+            reason = _unsupported_reason(inside)
+        else:
+            reason = _ERROR_NAME_PREFIX.sub("", member.reason)
+        problems.append(AddProblem(inside, member.kind, reason))
+    return problems
+
+
+def _partial_reasons(result: IngestionResult) -> str:
+    """Everything an added file is missing: unsearched text and files left out of it."""
+
+    inside = len(result.skipped_members)
+    reasons = [_partial_reason(result)]
+    if inside:
+        reasons.append(f"{inside} file(s) inside it were not added")
+    return "; ".join(reason for reason in reasons if reason)
+
+
 def _prepare_candidate_task(
     candidate: Path,
     home: Path | None,
@@ -248,9 +278,10 @@ def _add_sources(
                 result = ingest_file(active, home=home, rebuild_derived=rebuild_derived)
                 results.append(result)
                 skipped += any(item.status == "skipped" for item in result.processing)
-                if lost := _partial_reason(result):
+                if lost := _partial_reasons(result):
                     degraded += 1
                     problems.append(AddProblem(active, "partial", lost))
+                problems.extend(_left_out(active, result))
             except UnsupportedFormatError as error:
                 rejected += 1
                 problems.append(AddProblem(active, "unsupported", _error_reason(error)))
@@ -355,9 +386,10 @@ def _add_sources(
                         )
                         ordered_results.append((candidate_order[cand], result))
                         skipped += any(item.status == "skipped" for item in result.processing)
-                        if lost := _partial_reason(result):
+                        if lost := _partial_reasons(result):
                             degraded += 1
                             problems.append(AddProblem(cand, "partial", lost))
+                        problems.extend(_left_out(cand, result))
                     except UnsupportedFormatError as error:
                         rejected += 1
                         problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
@@ -368,13 +400,20 @@ def _add_sources(
         ordered_results.sort(key=lambda item: item[0])
         results = [res for _, res in ordered_results]
 
+    # Files left out of a container count with the files left out of a folder.
+    for member in (member for result in results for member in result.skipped_members):
+        rejected += member.kind == "unsupported"
+        failed += member.kind == "unreadable"
+
     if results:
         index = (
             rebuild_search_index(home=home)
             if full_index
             else update_search_index([r.object_sha256 for r in results], home=home)
         )
-        image_digests = [r.object_sha256 for r in results if r.media_type.startswith("image/")]
+        layout = ArchivLayout.resolve(home)
+        added = with_contained(layout, [r.object_sha256 for r in results])
+        image_digests = sorted(set(added) & set(image_object_digests(layout)))
         if image_digests or full_index:
             update_image_index(image_digests or None, home=home, full=full_index)
         # The entity graph is not rebuilt here: it is rebuilt, if the documents changed, the
@@ -405,12 +444,11 @@ PROBLEMS_LISTED = 10
 
 
 def _shown_path(path: Path, source: Path) -> str:
-    if source.is_dir():
-        try:
-            return str(path.relative_to(source))
-        except ValueError:
-            pass
-    return path.name
+    # For a single file, relative to its folder keeps "papers.zip/inside.txt" whole.
+    try:
+        return str(path.relative_to(source if source.is_dir() else source.parent))
+    except ValueError:
+        return path.name
 
 
 def _echo_problems(problems: list[AddProblem], source: Path, *, err: bool) -> None:
@@ -540,15 +578,20 @@ def _emit_retrieval_explanation(diagnostics: RetrievalDiagnostics | None) -> Non
     typer.echo(f"  Strategy: {diagnostics.strategy_version}")
     typer.echo(f"  Derived terms: {terms}")
     typer.echo(f"  Triggered concepts: {concepts}")
+    documents = len({selection.object_sha256 for selection in diagnostics.selections})
     typer.echo(
         f"  Candidates: {diagnostics.candidate_count}; "
-        f"selected: {diagnostics.selected_count}/{diagnostics.evidence_limit}"
+        f"selected: {diagnostics.selected_count} passage(s) from {documents} document(s), "
+        f"at most {diagnostics.evidence_limit} documents"
     )
+    reasons = {"best": "best match", "match": "also matches", "context": "next to a match"}
     for selection in diagnostics.selections:
         typer.echo(
             f"  - {selection.source_name} — {_locator_text(selection.locator)} "
-            f"(score {selection.score:.3f}, rank {selection.rank:.6f})"
+            f"({reasons[selection.role]}; document score {selection.score:.3f})"
         )
+    for name in diagnostics.sources_left_out:
+        typer.echo(f"  - {name} — left out, because the question would have become too long")
 
 
 def _status_payload(home: Path | None) -> dict[str, object]:
@@ -801,17 +844,27 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
 
         try:
             results = search_documents(query, home=home, limit=limit)
+            total = count_matches(query, home=home) if len(results) == limit else len(results)
         except (OSError, RuntimeError, ValueError) as error:
             typer.echo(f"find failed: {type(error).__name__}: {error}", err=True)
             raise typer.Exit(code=1) from error
+        cut = ""
+        if total > len(results):
+            narrow = "--limit (up to 100) or a" if limit < 100 else "a"
+            cut = (
+                f"Showing {len(results):,} of {total:,} matches. "
+                f"Use {narrow} more exact phrase to narrow it down."
+            )
         if json_output:
             _emit_json([result.model_dump(mode="json") for result in results])
+            if cut:
+                typer.echo(cut, err=True)
             return
         if not results:
             typer.echo(f"No verified matches found for: {query}")
             return
 
-        typer.echo(f"Found {len(results)} verified match(es)")
+        typer.echo(cut or f"Found {len(results)} verified match(es)")
         for number, result in enumerate(results, start=1):
             citation = result.citation
             typer.echo(f"{number}. {citation.source_name} — {_locator_text(citation.locator)}")
@@ -836,7 +889,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         ] = False,
         json_output: Annotated[bool, typer.Option("--json")] = False,
     ) -> None:
-        """Ask a grounded question over ingested evidence and receive a citation-verified answer."""
+        """Ask a question; get an answer with the passages it cites, for you to compare."""
 
         try:
             run_result = run_grounded_ask(query, home=home, max_sources=max_sources)
@@ -889,45 +942,8 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
 
         typer.echo(f"Question: {query}")
         typer.echo("")
-        grounded = run_result.grounded_response
-        if grounded:
-            paragraphs = cast(list[dict[str, object]], grounded.get("paragraphs", []))
-            claims = cast(list[dict[str, object]], grounded.get("claims", []))
-            if paragraphs:
-                typer.echo("Answer:")
-                for p in paragraphs:
-                    cids_raw = cast(list[str], p.get("citation_ids", []))
-                    cids = ", ".join(cids_raw)
-                    cid_str = f" [{cids}]" if cids else ""
-                    typer.echo(f"  {p.get('text', '')}{cid_str}")
-                typer.echo("")
-
-            if claims:
-                typer.echo("Key Claims:")
-                for c in claims:
-                    cids_raw = cast(list[str], c.get("citation_ids", []))
-                    cids = ", ".join(cids_raw)
-                    cid_str = f" [{cids}]" if cids else ""
-                    typer.echo(f"  - {c.get('statement', '')}{cid_str}")
-                typer.echo("")
-
-            insufficient = cast(list[str], grounded.get("insufficient_evidence", []))
-            if insufficient:
-                typer.echo("Missing / Insufficient Evidence:")
-                for item in insufficient:
-                    typer.echo(f"  - {item}")
-                typer.echo("")
-
-            contradictions = cast(list[str], grounded.get("contradictions", []))
-            if contradictions:
-                typer.echo("Contradictions Between Sources:")
-                for item in contradictions:
-                    typer.echo(f"  - {item}")
-                typer.echo("")
-
-        typer.echo("Verified Sources:")
-        for idx, citation in enumerate(run_result.retrieved_citations, start=1):
-            typer.echo(f" [{idx}] {citation.source_name} — {_locator_text(citation.locator)}")
+        for line in answer_lines(run_result):
+            typer.echo(line)
 
         if explain_retrieval:
             _emit_retrieval_explanation(run_result.retrieval_diagnostics)
@@ -969,7 +985,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         ] = False,
         json_output: Annotated[bool, typer.Option("--json")] = False,
     ) -> None:
-        """Create and independently verify a cited DOCX report for a user objective."""
+        """Write a Word report on a request, with its sources and their exact text."""
 
         layout = ArchivLayout.resolve(home)
         layout.ensure()
@@ -1006,7 +1022,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             if result.output_path is None:
                 raise RuntimeError("successful report run did not record an output path")
         except (OSError, RuntimeError, ValueError) as error:
-            typer.echo(f"report failed: {error}", err=True)
+            typer.echo(f"report failed: {_error_reason(error)}", err=True)
             raise typer.Exit(code=1) from error
         finally:
             task_path.unlink(missing_ok=True)
@@ -1022,7 +1038,13 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
             return
         typer.echo(f"Report: {result.output_path}")
         typer.echo(f"Citations: {result.citation_count}")
-        typer.echo("Verified: yes")
+        if result.model.adapter == "disabled" or deterministic:
+            typer.echo("Verified: yes")
+        else:
+            typer.echo(
+                "Verified: yes, the sources exist and are unchanged. An AI model wrote the "
+                "findings; compare them with the sources before you rely on them."
+            )
         if explain_retrieval:
             _emit_retrieval_explanation(result.retrieval_diagnostics)
         typer.echo(f"Run: {result.run_id}")

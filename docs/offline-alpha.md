@@ -31,8 +31,8 @@ archiv add "$HOME/Archiv-Sample"
 archiv find "unique fixture marker" --json > matches.json
 archiv source --citation-file matches.json --citation-number 1
 archiv model configure --endpoint http://127.0.0.1:11434 --model llama3
-archiv ask "What decisions were made and what remains unresolved?" --explain-retrieval
-archiv report "Prepare a cited status report with risks and next actions" --explain-retrieval
+archiv ask "What decision was recorded, and which findings support it?" --explain-retrieval
+archiv report "Report the decision and each finding" --explain-retrieval
 archiv status
 ```
 
@@ -42,9 +42,9 @@ archiv status
 
 `archiv source` accepts a lowercase canonical object SHA-256 or an explicit citation selected from a JSON citation, find result, ask result, or report manifest. It independently revalidates the citation, canonical hash, normalized metadata, and bounded storage path before returning a read-only local location. It never executes the source, follows an external symlink, opens a URL, or provides generic filesystem browsing.
 
-`archiv ask` performs grounded natural-language QA over local evidence. It derives bounded query variants locally, merges and ranks results deterministically, sends only validated evidence passages to the configured local model, strictly validates citation identifiers, detects missing evidence and contradictions, and stores durable run and retrieval evidence under `ARCHIV_HOME/runs/ask/`.
+`archiv ask` performs grounded natural-language QA over local evidence. It derives bounded query variants locally, merges and ranks results deterministically, sends only validated evidence passages to the configured local model, rejects an answer that cites a passage it was not given, and stores durable run and retrieval evidence under `ARCHIV_HOME/runs/ask/`. The answer is shown with each cited passage beside it. A statement without a source is marked, and so is a number that Archiv did not find in the cited passage. Archiv cannot check that a passage says what the answer says.
 
-Model-assisted `archiv report "objective"` uses the same natural-language retrieval package for model synthesis and report citations. Model-disabled, unreachable, timeout, and invalid-response conditions fail closed without a hidden fallback. Deterministic excerpt reporting occurs only when `--deterministic` is explicitly passed. Every successful report is reopened, structurally validated, and rendered before success is reported.
+Model-assisted `archiv report "objective"` uses the same natural-language retrieval package for model synthesis and report citations. Model-disabled, unreachable, timeout, and invalid-response conditions fail closed without a hidden fallback. Deterministic excerpt reporting occurs only when `--deterministic` is explicitly passed. Every successful report is reopened, structurally validated, and rendered before success is reported. That covers the file, its sources and their exact text, not whether the model's findings are right; the report says so itself.
 
 `--explain-retrieval` shows the local strategy, derived terms, recognized concepts, candidate count, selected sources, native locators, scores, and ranks. No model or network call is used to rewrite the query.
 
@@ -79,7 +79,7 @@ archiv model test
 archiv model disable
 ```
 
-Remote hosts, HTTPS tunnels, embedded credentials, query parameters, fragments, and unexpected paths are rejected. API keys are never stored in plain-text configuration files; environment variables are supported. There is no cloud fallback.
+Archiv opens that address directly: web-proxy settings such as `http_proxy` are ignored, and a redirect is refused. Remote hosts, HTTPS tunnels, embedded credentials, query parameters, fragments, and unexpected paths are rejected. API keys are never stored in plain-text configuration files; environment variables are supported. There is no cloud fallback.
 
 ## Host acceptance script
 
