@@ -20,7 +20,7 @@ from archiv.contracts import (
 )
 from archiv.search.index import search_index_path
 from archiv.search.schema import connect_index
-from archiv.search.service import search_documents, validate_citation
+from archiv.search.service import CitationChecker, search_documents
 from archiv.storage.layout import ArchivLayout
 
 _TOKEN_RE: Final[re.Pattern[str]] = re.compile(
@@ -320,6 +320,7 @@ def _row_aware_phrase_matches(
     *,
     home: Path | None,
     limit: int,
+    checker: CitationChecker | None = None,
 ) -> list[SearchResult]:
     """Find a phrase that spans adjacent spreadsheet cells within one row.
 
@@ -337,9 +338,10 @@ def _row_aware_phrase_matches(
     if len(words) < 2:
         return []
 
+    checker = checker or CitationChecker(home)
     candidate_documents: dict[tuple[str, str], None] = {}
     for word in words:
-        for result in search_documents(word, home=home, limit=limit):
+        for result in search_documents(word, home=home, limit=limit, checker=checker):
             citation = result.citation
             if _row_position(citation.locator, citation.kind) is not None:
                 candidate_documents.setdefault((citation.object_sha256, citation.kind), None)
@@ -384,10 +386,11 @@ def _row_aware_phrase_matches(
                 normalized_sha256=str(best_row["normalized_sha256"]),
                 text_sha256=str(best_row["text_sha256"]),
             )
-            if not validate_citation(citation, home=home).valid:
+            text = str(best_row["text"])
+            if not checker.check(citation, text).valid:
                 continue
             seen_segment_ids.add(citation.segment_id)
-            matches.append(SearchResult(text=str(best_row["text"]), rank=0.0, citation=citation))
+            matches.append(SearchResult(text=text, rank=0.0, citation=citation))
             if len(matches) >= limit:
                 return matches
     return matches
@@ -412,13 +415,14 @@ def retrieve_evidence(
     candidate_segments: set[str] = set()
     recorded_variants: list[RetrievalQueryVariant] = []
 
+    checker = CitationChecker(home)
     query_results: list[tuple[_QuerySpec, list[SearchResult]]] = []
     for spec in variants:
-        results = search_documents(spec.query, home=home, limit=per_query_limit)
+        results = search_documents(spec.query, home=home, limit=per_query_limit, checker=checker)
         query_results.append((spec, results))
         if spec.kind.endswith("-term-phrase") and not results:
             row_aware_results = _row_aware_phrase_matches(
-                spec.query, home=home, limit=per_query_limit
+                spec.query, home=home, limit=per_query_limit, checker=checker
             )
             if row_aware_results:
                 query_results.append(

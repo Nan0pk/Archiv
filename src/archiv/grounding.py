@@ -22,7 +22,7 @@ from archiv.model_adapter import (
     usage_payload,
 )
 from archiv.reports.formatting import format_locator
-from archiv.search import read_source_excerpt, retrieve_evidence, validate_citation
+from archiv.search import CitationChecker, retrieve_evidence
 from archiv.storage.layout import ArchivLayout
 from archiv.structured_output import request_grounded_response
 
@@ -283,19 +283,15 @@ def run_grounded_ask(
     retrieved_citations: list[Citation] = []
     errors: list[str] = []
 
+    # A new checker, so every file is read again rather than taken from the search above.
+    checker = CitationChecker(layout.root)
     for index, res in enumerate(retrieval.results, start=1):
         cid = f"CIT-{index}"
-        validation = validate_citation(res.citation, home=layout.root)
+        validation = checker.check(res.citation, res.text)
         if not validation.valid:
             errors.append(
                 f"retrieved source {res.citation.source_name} failed citation validation: "
                 + "; ".join(validation.errors)
-            )
-            continue
-        excerpt = read_source_excerpt(res.citation, home=layout.root)
-        if excerpt != res.text:
-            errors.append(
-                f"retrieved source {res.citation.source_name} excerpt mismatch with original"
             )
             continue
         citations_map[cid] = res

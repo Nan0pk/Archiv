@@ -26,7 +26,7 @@ from archiv.report_contracts import (
 from archiv.reports.formatting import format_locator
 from archiv.reports.template import new_report_document
 from archiv.reports.validation import validate_report, write_validation
-from archiv.search import read_source_excerpt, search_documents, validate_citation
+from archiv.search import CitationChecker, search_documents
 
 
 def _write_manifest(path: Path, manifest: ReportManifest) -> None:
@@ -251,21 +251,19 @@ def generate_report_from_results(
     if not selected:
         raise ValueError("report generation requires at least one search result")
 
+    checker = CitationChecker(home)
     sources: list[ReportSource] = []
     for number, result in enumerate(selected, 1):
-        validation = validate_citation(result.citation, home=home)
+        validation = checker.check(result.citation, result.text)
         if not validation.valid:
             raise ValueError(
                 f"search result {number} has an invalid citation: " + "; ".join(validation.errors)
             )
-        excerpt = read_source_excerpt(result.citation, home=home)
-        if excerpt != result.text:
-            raise ValueError(f"search result {number} text does not match source excerpt")
         sources.append(
             ReportSource(
                 number=number,
                 citation=result.citation,
-                excerpt=excerpt,
+                excerpt=result.text,
                 locator_text=format_locator(result.citation.locator),
             )
         )

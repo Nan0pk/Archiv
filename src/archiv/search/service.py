@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -20,6 +21,128 @@ def _literal_match(query: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
+@dataclass(frozen=True, slots=True)
+class _CheckedDocument:
+    """What checking a citation needs to know about one normalized document.
+
+    The text itself is left out, because a question can touch hundreds of documents and
+    all their text together would not fit in memory beside a local model.
+    """
+
+    sha256: str
+    object_sha256: str
+    source_name: str
+    media_type: str
+    kind: str
+    segments: tuple[tuple[str, str], ...]
+    """For each segment, its locator as JSON and the SHA-256 of its text."""
+
+
+class CitationChecker:
+    """Checks citations, reading each stored file once however many citations point at it.
+
+    Use one for a single question, then drop it. It trusts what it has already read, so
+    keeping one for longer would miss a file that changed in the meantime.
+    """
+
+    def __init__(self, home: Path | None = None) -> None:
+        self._layout = ArchivLayout.resolve(home)
+        self._originals: dict[str, str | None] = {}
+        self._documents: dict[str, _CheckedDocument | None] = {}
+
+    def _original_sha256(self, object_sha256: str) -> str | None:
+        """The digest of the stored original as it is now, or None if it is missing."""
+
+        if object_sha256 not in self._originals:
+            path = self._layout.original_path(object_sha256)
+            self._originals[object_sha256] = sha256_file(path) if path.is_file() else None
+        return self._originals[object_sha256]
+
+    def _normalized_path(self, object_sha256: str) -> Path:
+        return self._layout.derived_root(object_sha256) / "normalized" / "document.json"
+
+    def _document(self, object_sha256: str) -> _CheckedDocument | None:
+        """The stored normalized document, or None if it is missing."""
+
+        if object_sha256 not in self._documents:
+            path = self._normalized_path(object_sha256)
+            self._documents[object_sha256] = _read_document(path) if path.is_file() else None
+        return self._documents[object_sha256]
+
+    def check(self, citation: Citation, text: str | None = None) -> CitationValidation:
+        """Verify a citation against canonical bytes and normalized segment evidence.
+
+        Given ``text`` as well, also verify that it is exactly the text the citation is for.
+        """
+
+        errors: list[str] = []
+        if text is not None and sha256_bytes(text.encode("utf-8")) != citation.text_sha256:
+            errors.append("text is not the cited text")
+        original_sha256 = self._original_sha256(citation.object_sha256)
+        if original_sha256 is None:
+            errors.append("canonical original is missing")
+        elif original_sha256 != citation.object_sha256:
+            errors.append("canonical original hash mismatch")
+
+        expected_normalized = self._normalized_path(citation.object_sha256)
+        if Path(citation.normalized_path).resolve() != expected_normalized.resolve():
+            errors.append("normalized path is not canonical for the object")
+        document = self._document(citation.object_sha256)
+        if document is None:
+            errors.append("normalized document is missing")
+            return CitationValidation(valid=False, errors=errors)
+        if document.sha256 != citation.normalized_sha256:
+            errors.append("normalized document hash mismatch")
+            return CitationValidation(valid=False, errors=errors)
+
+        if document.object_sha256 != citation.object_sha256:
+            errors.append("normalized object digest mismatch")
+        if document.source_name != citation.source_name:
+            errors.append("source name mismatch")
+        if document.media_type != citation.media_type:
+            errors.append("media type mismatch")
+        if document.kind != citation.kind:
+            errors.append("kind mismatch")
+        if citation.segment_index >= len(document.segments):
+            errors.append("segment index is out of range")
+            return CitationValidation(valid=False, errors=errors)
+
+        locator_json, text_sha256 = document.segments[citation.segment_index]
+        expected_segment_id = segment_id_for(
+            citation.object_sha256,
+            citation.segment_index,
+            locator_json,
+            text_sha256,
+        )
+        if json.loads(locator_json) != citation.locator:
+            errors.append("segment locator mismatch")
+        if text_sha256 != citation.text_sha256:
+            errors.append("segment text hash mismatch")
+        if expected_segment_id != citation.segment_id:
+            errors.append("segment identifier mismatch")
+        return CitationValidation(valid=not errors, errors=errors)
+
+
+def _read_document(path: Path) -> _CheckedDocument:
+    # Hashed and parsed from the same bytes, so the digest is of what was parsed.
+    data = path.read_bytes()
+    document = NormalizedDocument.model_validate_json(data)
+    return _CheckedDocument(
+        sha256=sha256_bytes(data),
+        object_sha256=document.object_sha256,
+        source_name=document.source_name,
+        media_type=document.media_type,
+        kind=document.kind,
+        segments=tuple(
+            (
+                json.dumps(segment.locator, sort_keys=True, separators=(",", ":")),
+                sha256_bytes(segment.text.encode("utf-8")),
+            )
+            for segment in document.segments
+        ),
+    )
+
+
 def search_documents(
     query: str,
     *,
@@ -29,8 +152,13 @@ def search_documents(
     kind: str | None = None,
     object_sha256: str | None = None,
     limit: int = 20,
+    checker: CitationChecker | None = None,
 ) -> list[SearchResult]:
-    """Search literal text and return only independently validated citations."""
+    """Search literal text and return only independently validated citations.
+
+    Pass one ``checker`` to every search made for the same question, so a file found by
+    several of them is read once rather than once for each match.
+    """
 
     if limit < 1 or limit > 100:
         raise ValueError("limit must be between 1 and 100")
@@ -63,6 +191,7 @@ def search_documents(
     with connect_index(path) as connection:
         rows = connection.execute(statement, parameters).fetchall()
 
+    checker = checker or CitationChecker(home)
     results: list[SearchResult] = []
     for row in rows:
         locator = cast(
@@ -81,18 +210,13 @@ def search_documents(
             normalized_sha256=str(row["normalized_sha256"]),
             text_sha256=str(row["text_sha256"]),
         )
-        validation = validate_citation(citation, home=home)
+        text = str(row["text"])
+        validation = checker.check(citation, text)
         if not validation.valid:
             raise RuntimeError(
                 "search index contains an invalid citation: " + "; ".join(validation.errors)
             )
-        results.append(
-            SearchResult(
-                text=str(row["text"]),
-                rank=float(row["rank"]),
-                citation=citation,
-            )
-        )
+        results.append(SearchResult(text=text, rank=float(row["rank"]), citation=citation))
     return results
 
 
@@ -103,62 +227,7 @@ def validate_citation(
 ) -> CitationValidation:
     """Verify a citation against canonical bytes and normalized segment evidence."""
 
-    layout = ArchivLayout.resolve(home)
-    errors: list[str] = []
-    original = layout.original_path(citation.object_sha256)
-    expected_normalized = (
-        layout.derived_root(citation.object_sha256) / "normalized" / "document.json"
-    )
-
-    if not original.is_file():
-        errors.append("canonical original is missing")
-    elif sha256_file(original) != citation.object_sha256:
-        errors.append("canonical original hash mismatch")
-
-    if Path(citation.normalized_path).resolve() != expected_normalized.resolve():
-        errors.append("normalized path is not canonical for the object")
-    if not expected_normalized.is_file():
-        errors.append("normalized document is missing")
-        return CitationValidation(valid=False, errors=errors)
-    if sha256_file(expected_normalized) != citation.normalized_sha256:
-        errors.append("normalized document hash mismatch")
-        return CitationValidation(valid=False, errors=errors)
-
-    document = NormalizedDocument.model_validate_json(
-        expected_normalized.read_text(encoding="utf-8")
-    )
-    if document.object_sha256 != citation.object_sha256:
-        errors.append("normalized object digest mismatch")
-    if document.source_name != citation.source_name:
-        errors.append("source name mismatch")
-    if document.media_type != citation.media_type:
-        errors.append("media type mismatch")
-    if document.kind != citation.kind:
-        errors.append("kind mismatch")
-    if citation.segment_index >= len(document.segments):
-        errors.append("segment index is out of range")
-        return CitationValidation(valid=False, errors=errors)
-
-    segment = document.segments[citation.segment_index]
-    locator_json = json.dumps(
-        segment.locator,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    text_sha256 = sha256_bytes(segment.text.encode("utf-8"))
-    expected_segment_id = segment_id_for(
-        citation.object_sha256,
-        citation.segment_index,
-        locator_json,
-        text_sha256,
-    )
-    if segment.locator != citation.locator:
-        errors.append("segment locator mismatch")
-    if text_sha256 != citation.text_sha256:
-        errors.append("segment text hash mismatch")
-    if expected_segment_id != citation.segment_id:
-        errors.append("segment identifier mismatch")
-    return CitationValidation(valid=not errors, errors=errors)
+    return CitationChecker(home).check(citation)
 
 
 def read_source_excerpt(

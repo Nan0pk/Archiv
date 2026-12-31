@@ -24,8 +24,7 @@ from archiv.report_contracts import (
     ReportValidation,
 )
 from archiv.reports.formatting import format_locator
-from archiv.search import read_source_excerpt, validate_citation
-from archiv.storage.layout import ArchivLayout
+from archiv.search import CitationChecker
 
 REQUIRED_MEMBERS = {
     "[Content_Types].xml",
@@ -195,14 +194,13 @@ def validate_report(
     if "Model ran on:" not in text:
         errors.append("DOCX does not state where the model ran")
 
-    layout = ArchivLayout.resolve(home)
+    checker = CitationChecker(home)
     for source in manifest.sources:
-        validation = validate_citation(source.citation, home=home)
+        validation = checker.check(source.citation)
         if not validation.valid:
             errors.append(f"citation {source.number} is invalid: " + "; ".join(validation.errors))
             continue
-        excerpt = read_source_excerpt(source.citation, home=home)
-        if excerpt != source.excerpt:
+        if sha256_bytes(source.excerpt.encode("utf-8")) != source.citation.text_sha256:
             errors.append(f"citation {source.number} excerpt does not match source evidence")
         marker = f"[{source.number}]"
         if not any(
@@ -216,9 +214,6 @@ def validate_report(
         expected_locator = format_locator(source.citation.locator)
         if expected_locator not in text:
             errors.append(f"citation {source.number} locator missing from appendix")
-        original = layout.original_path(source.citation.object_sha256)
-        if not original.is_file() or sha256_file(original) != source.citation.object_sha256:
-            errors.append(f"citation {source.number} canonical source changed or is missing")
 
     if render and not errors:
         destination = evidence_dir or docx_path.with_suffix("")
