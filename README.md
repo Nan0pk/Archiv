@@ -158,8 +158,8 @@ archiv report "Report the decision and each finding"
 ```
 
 A report is a Word file. It may be written in the model's own words; the sources and their
-exact text are in an appendix. `archiv report --deterministic` uses no model and lists the
-passages themselves.
+exact text are in an appendix, with a list of whatever else was sent to the model.
+`archiv report --deterministic` uses no model and lists the passages themselves.
 
 To set the model by hand, use the name your model server gives it:
 

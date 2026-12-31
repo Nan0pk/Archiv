@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 from docx.document import Document
@@ -18,11 +19,12 @@ from archiv.answers import (
     WHAT_WAS_CHECKED,
     number_sources,
     own_words,
+    row_lines,
     source_labels,
     statements,
     things_to_check,
 )
-from archiv.contracts import SearchResult
+from archiv.contracts import Citation, SearchResult
 from archiv.grounding_contracts import GroundedModelResponse
 from archiv.hashing import sha256_file
 from archiv.report_contracts import (
@@ -32,9 +34,9 @@ from archiv.report_contracts import (
     ReportSource,
     ReportStatus,
 )
-from archiv.reports.formatting import format_locator
+from archiv.reports.formatting import format_locator, places_by_document
 from archiv.reports.template import new_report_document
-from archiv.reports.validation import MODEL_FINDINGS, validate_report, write_validation
+from archiv.reports.validation import ALSO_SENT, MODEL_FINDINGS, validate_report, write_validation
 from archiv.search import CitationChecker, retrieve_evidence, search_documents
 
 
@@ -83,7 +85,7 @@ def _provenance_sentence(model_provenance: str) -> str:
     if model_provenance == "remote-evaluation":
         return (
             "computers not controlled by the archive owner (evaluation mode) — the text "
-            "of the sources listed above was sent there"
+            "of the passages listed above, cited or not, was sent there"
         )
     if model_provenance == "local-loopback":
         return "the machine holding this archive"
@@ -97,7 +99,8 @@ def _build_document(
     report_id: str,
     sources: list[ReportSource],
     grounded_response: GroundedModelResponse | None = None,
-    passages: Mapping[str, SearchResult] | None = None,
+    passages: Mapping[str, SearchResult] = MappingProxyType({}),
+    also_sent: Sequence[Citation] = (),
     model_identity: str,
     model_provenance: str,
 ) -> Document:
@@ -107,8 +110,9 @@ def _build_document(
     summary = document.add_paragraph()
     if grounded_response:
         summary.add_run(
-            f'An AI model wrote the findings below for the request "{query}", from '
-            f"{len(sources)} passage(s) of your documents. {WHAT_WAS_CHECKED}"
+            f'An AI model wrote the findings below for the request "{query}". It was given '
+            f"{len(passages)} passage(s) of your documents and cited {len(sources)}. "
+            f"{WHAT_WAS_CHECKED}"
         )
     else:
         summary.add_run(
@@ -121,8 +125,7 @@ def _build_document(
     document.add_heading("Findings", level=1)
 
     if grounded_response:
-        given = passages or {}
-        paragraphs, claims = statements(grounded_response, given)
+        paragraphs, claims = statements(grounded_response, passages)
         numbers = number_sources([*paragraphs, *claims])
         for statement in [*paragraphs, *claims]:
             p = document.add_paragraph()
@@ -131,7 +134,7 @@ def _build_document(
             run.bold = True
             run.font.size = Pt(9)
 
-        if remarks := things_to_check([*paragraphs, *claims], given):
+        if remarks := things_to_check([*paragraphs, *claims], passages):
             document.add_heading("Check These First", level=2)
             for item in remarks:
                 document.add_paragraph(item, style="List Bullet")
@@ -139,12 +142,12 @@ def _build_document(
         if grounded_response.insufficient_evidence:
             document.add_heading("Insufficient Evidence & Unresolved Aspects", level=2)
             for item in grounded_response.insufficient_evidence:
-                document.add_paragraph(own_words(item, given), style="List Bullet")
+                document.add_paragraph(own_words(item, passages), style="List Bullet")
 
         if grounded_response.contradictions:
             document.add_heading("Contradictions Between Sources", level=2)
             for item in grounded_response.contradictions:
-                document.add_paragraph(own_words(item, given), style="List Bullet")
+                document.add_paragraph(own_words(item, passages), style="List Bullet")
     else:
         for source in sources:
             document.add_heading(f"Finding {source.number}: {source.citation.source_name}", level=2)
@@ -158,6 +161,7 @@ def _build_document(
             locator_run.italic = True
             locator_run.font.size = Pt(9)
 
+    by_segment = {passage.citation.segment_id: passage for passage in passages.values()}
     appendix_heading = document.add_heading("Source Appendix", level=1)
     appendix_heading.paragraph_format.page_break_before = True
     for source in sources:
@@ -180,6 +184,16 @@ def _build_document(
         excerpt = document.add_paragraph()
         excerpt.add_run("Validated excerpt: ").bold = True
         excerpt.add_run(source.excerpt)
+        row = row_lines(source.citation.segment_id, by_segment)
+        if grounded_response and row:
+            sent_row = document.add_paragraph()
+            sent_row.add_run("Its row, as sent to the model:\n").bold = True
+            sent_row.add_run("\n".join(row))
+
+    if also_sent:
+        document.add_heading(ALSO_SENT, level=1)
+        for line in places_by_document(also_sent):
+            document.add_paragraph(line)
 
     document.add_heading("Provenance", level=1)
     provenance = document.add_paragraph()
@@ -280,6 +294,8 @@ def generate_report_from_results(
         # Only the passages it cited, numbered here once, so that no label can point
         # at another source.
         selected = [passages[cited] for cited in number_sources([*paragraphs, *claims])]
+        if not selected and (paragraphs or claims):
+            raise ValueError("the model named no source for what it wrote, so no report was made")
         if not selected:
             missing = " ".join(grounded_response.insufficient_evidence)
             raise ValueError(
@@ -287,6 +303,12 @@ def generate_report_from_results(
                 + (f". It said: {own_words(missing, passages)}" if missing else "")
             )
 
+    listed = {result.citation.segment_id for result in selected}
+    also_sent = [
+        result.citation
+        for result in results
+        if grounded_response is not None and result.citation.segment_id not in listed
+    ]
     checker = CitationChecker(home)
     sources: list[ReportSource] = []
     for number, result in enumerate(selected, 1):
@@ -320,6 +342,7 @@ def generate_report_from_results(
         sources=sources,
         grounded_response=grounded_response,
         passages=passages,
+        also_sent=also_sent,
         model_identity=model_identity,
         model_provenance=model_provenance,
     )
@@ -338,6 +361,7 @@ def generate_report_from_results(
         model_identity=model_identity,
         model_provenance=model_provenance,
         sources=sources,
+        also_sent=also_sent,
     )
     _write_manifest(manifest_path, manifest)
     report_validation = validate_report(

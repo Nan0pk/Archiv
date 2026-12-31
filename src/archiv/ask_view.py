@@ -11,7 +11,7 @@ from archiv.answers import (
     Statement,
     number_sources,
     own_words,
-    place_text,
+    row_lines,
     source_labels,
     statements,
     things_to_check,
@@ -27,19 +27,24 @@ QUOTE_CHARACTERS: Final[int] = 400
 
 def _quote(
     citation_id: str, said: Sequence[Statement], passages: Mapping[str, SearchResult]
-) -> str:
-    """The cited passage; of a long one, the part closest to what the model says about it."""
+) -> list[str]:
+    """The cited passage, or a table cell's row, for each line of the text to show.
 
-    text = place_text(citation_id, passages)
+    Of a long one, the part closest to what the model says about it.
+    """
+
     about = {
         word
         for statement in said
         if citation_id in statement.citation_ids
         for word in re.findall(r"\w{3,}", statement.text)
     }
-    start, end = best_part(text, about, QUOTE_CHARACTERS)
-    part = " ".join(text[start:end].split())
-    return ("… " if start else "") + part + (" …" if end < len(text) else "")
+    lines: list[str] = []
+    for text in row_lines(citation_id, passages) or [passages[citation_id].text]:
+        start, end = best_part(text, about, QUOTE_CHARACTERS)
+        part = " ".join(text[start:end].split())
+        lines.append(("… " if start else "") + part + (" …" if end < len(text) else ""))
+    return lines
 
 
 def answer_lines(result: AskRunResult) -> list[str]:
@@ -76,7 +81,7 @@ def answer_lines(result: AskRunResult) -> list[str]:
         for citation_id, number in numbers.items():
             citation = passages[citation_id].citation
             lines.append(f" [{number}] {citation.source_name} — {format_locator(citation.locator)}")
-            lines.append(f"     {_quote(citation_id, said, passages)}")
+            lines += [f"     {line}" for line in _quote(citation_id, said, passages)]
         lines += ["", WHAT_WAS_CHECKED]
     others = [passage.citation.source_name for i, passage in passages.items() if i not in numbers]
     if others:

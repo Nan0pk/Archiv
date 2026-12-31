@@ -52,7 +52,7 @@ archiv rebuild-derived <sha256>
 
 `archiv ingest` validates the claimed format before creating the archive. Unsupported and malformed inputs exit non-zero and are not copied into canonical storage.
 
-Inside a ZIP, a tar or a PDF's attachments, a file of a kind Archiv does not read, or a damaged one, is left out and the rest is added; `archiv add` names it. A safety limit (size, depth, unsafe path, or a ZIP or tar inside that cannot be opened safely) still refuses the whole container.
+Inside a ZIP, a tar or a PDF's attachments, some files are left out and the rest is added; `archiv add` names each one and says why. Left out are a kind of file Archiv does not read, a damaged file, and a file that its own reader refuses, such as a picture with too many pixels or an XML file with entity declarations. The whole container is still refused for a limit of its own (total size, number of files, depth, an unsafe path), for a ZIP or tar inside it that cannot be opened safely, and when reading a file inside it runs out of memory or time.
 
 `archiv rebuild-derived` deletes only the selected object's derived directory and recreates it from the immutable original. It verifies the original digest before returning success.
 

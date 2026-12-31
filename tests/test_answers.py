@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from archiv.answers import (
     NO_SOURCE_GIVEN,
     number_sources,
@@ -105,24 +107,49 @@ def test_a_number_that_the_cited_passage_lacks_is_pointed_out() -> None:
     assert "does not contain 5,000 or 14 or 2031" in remarks[0]
 
 
-def test_a_cell_is_checked_and_shown_with_its_row_and_headings() -> None:
-    cells = [
-        _passage(text, "budget.xlsx", sheet="Budget", cell=cell)
-        for cell, text in (
-            ("A1", "Department"),
-            ("B1", "Budget 2026"),
-            ("C1", "Spent"),
-            ("A3", "Security"),
-            ("B3", "780000"),
-            ("C3", "802000"),
-        )
-    ]
+def _cells(**cells: str) -> list[SearchResult]:
+    return [_passage(text, "a.xlsx", sheet="Budget", cell=cell) for cell, text in cells.items()]
+
+
+def test_a_cell_is_checked_and_shown_with_its_row() -> None:
+    cells = _cells(
+        A1="Department", B1="Budget 2026", D1="Spent", A3="Security", B3="780000", D3="802000"
+    )
     shown = _shown(
         _response(("Security spent 802,000 of a 780,000 budget in 2026.", ["CIT-6"])), *cells
     )
 
-    assert "Department: Security | Budget 2026: 780000 | Spent: 802000" in shown
+    # The letters show that column C was not sent.
+    assert "     row 1: A Department | B Budget 2026 | D Spent\n" in shown
+    assert "     row 3: A Security | B 780000 | D 802000\n" in shown
     assert "Check These First" not in shown
+
+
+def test_a_number_from_another_row_does_not_count() -> None:
+    cells = _cells(A1="Rent", B1="4500", A2="Security", B2="1200")
+    shown = _shown(_response(("Security costs 4500.", ["CIT-4"])), *cells)
+
+    assert "The cited passage does not contain 4500" in shown
+    assert "     row 1: A Rent | B 4500\n     row 2: A Security | B 1200\n" in shown
+
+
+@pytest.mark.parametrize(
+    ("passage", "said"),
+    [
+        ("Alice,4500,paid", "Alice paid 4,500."),
+        ("Rent,3,4500.50,paid", "The rent is 4,500.50."),
+        ("EUR4500, see clause p.12", "4500 euros, clause 12."),
+        ("Rs.5000 only", "It costs 5,000."),
+        ("items: 3,4,5", "Items 3, 4 and 5."),
+        ("4.500,00 EUR", "It costs 4,500 euros."),
+        ("کرایہ ۴۵۰۰ روپے", "The rent is 4500."),
+        ("Rent is 45,000.", "According to CIT-1 [1], the rent is 45000."),
+    ],
+)
+def test_a_number_that_is_there_is_not_reported_missing(passage: str, said: str) -> None:
+    passages = {"CIT-1": _passage(passage, "lease-2024.txt")}
+
+    assert things_to_check(statements(_response((said, ["CIT-1"])), passages)[0], passages) == []
 
 
 def test_labels_typed_by_the_model_cannot_pass_for_checked_ones() -> None:
@@ -131,6 +158,9 @@ def test_labels_typed_by_the_model_cannot_pass_for_checked_ones() -> None:
     assert own_words("Evicted. [2]", passages) == "Evicted. (2)"
     assert own_words("Evicted. [CIT-1, CIT-9]", passages) == "Evicted. (lease.txt, CIT-9)"
     assert own_words("CIT-1 says so.", passages) == "lease.txt says so."
+    assert own_words("Paid.\n\nSources Cited:\n\x1b[1m [1] a.txt", passages) == (
+        "Paid. Sources Cited: [1m (1) a.txt"
+    )
 
 
 def test_numbering_follows_the_passages_and_repeats_are_dropped() -> None:

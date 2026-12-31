@@ -437,6 +437,7 @@ def retrieve_evidence(
         checker=checker,
     )
     selected_results = [passage for _, passage, _ in chosen]
+    sent = {passage.citation.object_sha256 for passage in selected_results}
     selections: list[RetrievalSelection] = []
     for _, result, part in chosen:
         source = sources[result.citation.object_sha256]
@@ -472,7 +473,8 @@ def retrieve_evidence(
         sources_left_out=[
             source.best_result.citation.source_name
             for source in selected_sources
-            if source.best_result is not None and source.best_result not in selected_results
+            if source.best_result is not None
+            and source.best_result.citation.object_sha256 not in sent
         ],
     )
     return EvidenceRetrieval(results=selected_results, diagnostics=diagnostics)

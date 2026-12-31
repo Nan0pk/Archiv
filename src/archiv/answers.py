@@ -9,12 +9,13 @@ number that the cited passage does not contain.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Final, NamedTuple
 
 from archiv.contracts import SearchResult
 from archiv.grounding_contracts import GroundedModelResponse
-from archiv.search.cells import cell_position
+from archiv.search.cells import cell_position, column_letters
 
 NO_SOURCE_GIVEN: Final[str] = "(no source given)"
 WHAT_WAS_CHECKED: Final[str] = (
@@ -23,7 +24,9 @@ WHAT_WAS_CHECKED: Final[str] = (
 )
 
 _LABELS = re.compile(r"\[(\s*(?:CIT-)?\d+(?:\s*,\s*(?:CIT-)?\d+)*\s*)\]")
-_NUMBER = re.compile(r"(?<!CIT-)(?<![\w.,])\d+(?:[.,]\d+)*")
+_IDENTIFIER = re.compile(r"\bCIT-\d+\b")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 
 
 class Statement(NamedTuple):
@@ -31,19 +34,31 @@ class Statement(NamedTuple):
 
     text: str
     citation_ids: tuple[str, ...]
+    numbers: tuple[str, ...]
+    """The numbers in it as the model wrote them, without those of its labels."""
 
 
 def own_words(text: str, passages: Mapping[str, SearchResult]) -> str:
-    """The model's text without anything that could pass for a label written by Archiv.
+    """The model's text without anything that could pass for something written by Archiv.
 
-    A "[2]" typed by the model becomes "(2)", and "CIT-7" the name of that document.
+    A "[2]" typed by the model becomes "(2)", and "CIT-7" the name of that document. It is
+    put on one line, so that it cannot look like a section of its own.
     """
 
     def name(match: re.Match[str]) -> str:
         passage = passages.get(match[0])
         return passage.citation.source_name if passage else match[0]
 
-    return re.sub(r"\bCIT-\d+\b", name, _LABELS.sub(r"(\1)", text))
+    one_line = _UNPRINTABLE.sub("", " ".join(text.split()))
+    return _IDENTIFIER.sub(name, _LABELS.sub(r"(\1)", one_line))
+
+
+def _statement(
+    text: str, citation_ids: Iterable[str], passages: Mapping[str, SearchResult]
+) -> Statement:
+    unlabelled = _IDENTIFIER.sub(" ", _LABELS.sub(" ", text))
+    numbers = re.findall(rf"(?<![\w.,]){_NUMBER.pattern}", unlabelled)
+    return Statement(own_words(text, passages), tuple(citation_ids), tuple(numbers))
 
 
 def statements(
@@ -51,14 +66,8 @@ def statements(
 ) -> tuple[list[Statement], list[Statement]]:
     """The answer's paragraphs, and its claims without those that only repeat a paragraph."""
 
-    paragraphs = [
-        Statement(own_words(item.text, passages), tuple(item.citation_ids))
-        for item in response.paragraphs
-    ]
-    claims = [
-        Statement(own_words(item.statement, passages), tuple(item.citation_ids))
-        for item in response.claims
-    ]
+    paragraphs = [_statement(i.text, i.citation_ids, passages) for i in response.paragraphs]
+    claims = [_statement(i.statement, i.citation_ids, passages) for i in response.claims]
     return paragraphs, [claim for claim in dict.fromkeys(claims) if claim not in paragraphs]
 
 
@@ -77,13 +86,13 @@ def source_labels(statement: Statement, numbers: Mapping[str, int]) -> str:
     return " " + (" ".join(labels) or NO_SOURCE_GIVEN)
 
 
-def place_text(citation_id: str, passages: Mapping[str, SearchResult]) -> str:
-    """The cited passage; for a table cell, what was sent of its row, with the headings."""
+def _sent_rows(citation_id: str, passages: Mapping[str, SearchResult]) -> dict[int, dict[int, str]]:
+    """For a table cell, what was sent of its row, after the first row sent of that table."""
 
     cited = passages[citation_id].citation
     cell = cell_position(cited.locator, cited.kind)
     if cell is None:
-        return passages[citation_id].text
+        return {}
     rows: dict[int, dict[int, str]] = {}
     for passage in passages.values():
         citation = passage.citation
@@ -94,22 +103,60 @@ def place_text(citation_id: str, passages: Mapping[str, SearchResult]) -> str:
             and citation.object_sha256 == cited.object_sha256
         ):
             rows.setdefault(other.row, {})[other.column] = passage.text
-    top = min(rows)
-    headings = rows[top] if top != cell.row else {}
-    return " | ".join(
-        f"{headings[column]}: {text}" if column in headings else text
-        for column, text in sorted(rows[cell.row].items())
-    )
+    return {number: rows[number] for number in (min(rows), cell.row)}
 
 
-def _numbers(text: str) -> dict[str, str]:
-    """The numbers in a text as written, under a form that ignores commas and extra zeros."""
+def row_lines(citation_id: str, passages: Mapping[str, SearchResult]) -> list[str]:
+    """For a table cell, its row as it was sent, below the first row sent of that table.
 
-    found: dict[str, str] = {}
-    for written in _NUMBER.findall(text):
-        plain = written.replace(",", "").lstrip("0") or "0"
-        found[plain.rstrip("0").rstrip(".") if "." in plain else plain] = written
-    return found
+    The first row often holds the headings, but not always, so it is only called a row.
+    """
+
+    return [
+        f"row {number}: "
+        + " | ".join(
+            f"{column_letters(column)} {' '.join(text.split())}"
+            for column, text in sorted(cells.items())
+        )
+        for number, cells in _sent_rows(citation_id, passages).items()
+    ]
+
+
+def _checked_text(citation_id: str, passages: Mapping[str, SearchResult]) -> str:
+    """Where a number in a statement may come from: the cited passage, or a cell's row.
+
+    A heading such as "Budget 2026" counts too. A bare number in the first row does not,
+    because that row may be data about something else.
+    """
+
+    rows = [*_sent_rows(citation_id, passages).values()]
+    if not rows:
+        return passages[citation_id].text
+    headings = [text for text in rows[0].values() if any(map(str.isalpha, text))]
+    return "\n".join([*headings, *rows[-1].values()])
+
+
+def _value(number: str) -> str:
+    """A number in one fixed form: ordinary digits, no commas and no needless zeros."""
+
+    digits = (str(unicodedata.digit(sign)) if sign.isdigit() else sign for sign in number)
+    whole, _, fraction = "".join(digits).replace(",", "").partition(".")
+    fraction = fraction.rstrip("0")
+    return (whole.lstrip("0") or "0") + (f".{fraction}" if fraction else "")
+
+
+def _values_in(text: str) -> set[str]:
+    """Every value that can be read in a text: "3,4500,paid" holds 3 and 4500 as well."""
+
+    values: set[str] = set()
+    for run in _NUMBER.findall(text):
+        groups = run.split(",")
+        for start in range(len(groups)):
+            for end in range(start + 1, min(start + 5, len(groups)) + 1):
+                values.add(_value("".join(groups[start:end])))
+        values.update(map(_value, re.split("[.,]", run)))
+        values.add(_value(run.replace(".", "").replace(",", ".")))  # 4.500,00
+    return values
 
 
 def things_to_check(said: Iterable[Statement], passages: Mapping[str, SearchResult]) -> list[str]:
@@ -121,10 +168,9 @@ def things_to_check(said: Iterable[Statement], passages: Mapping[str, SearchResu
         if not statement.citation_ids:
             remarks.append(f"No source given for {quoted}")
             continue
-        cited = _numbers("\n".join(place_text(i, passages) for i in statement.citation_ids))
-        missing = [
-            written for plain, written in _numbers(statement.text).items() if plain not in cited
-        ]
+        cited = _values_in("\n".join(_checked_text(i, passages) for i in statement.citation_ids))
+        missing = [number for number in statement.numbers if _value(number) not in cited]
         if missing:
-            remarks.append(f"The cited passage does not contain {' or '.join(missing)}: {quoted}")
+            numbers = " or ".join(dict.fromkeys(missing))
+            remarks.append(f"The cited passage does not contain {numbers}: {quoted}")
     return remarks

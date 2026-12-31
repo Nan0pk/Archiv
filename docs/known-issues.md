@@ -11,7 +11,8 @@
 - **What helps:** `ask` prints each cited passage beside the answer, and a report has them in
   its appendix. Both mark a statement that has no source, and a number that the cited passage
   does not contain. Those marks find some mistakes, not all: a wrong statement without a
-  number, or with a number that is also in the passage, is not noticed.
+  number, or with a number that is also in the passage, is not noticed. Of a long page only
+  the relevant part is sent, but the number is looked for in the whole page.
 - Compare the passage with the answer before you rely on it.
 
 ## Diagnostics export

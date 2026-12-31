@@ -239,6 +239,17 @@ def test_a_picture_inside_a_zip_reaches_an_existing_picture_index(tmp_path: Path
     assert names == {"first.png", "second.png"}
 
 
+def test_a_picture_that_is_too_large_is_left_out_and_named(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    Image.new("1", (10_000, 9_000)).save(buffer, "PNG")
+    archive = _write(tmp_path / "a.zip", _zip_bytes({"big.png": buffer.getvalue(), "b.txt": b"b"}))
+    added = _run("add", archive, "--home", tmp_path / "home")
+
+    assert "Added: 1 file(s)" in added.stdout
+    assert "  a.zip/big.png: " in added.stdout
+    assert "pixels" in added.stdout
+
+
 def test_a_safety_limit_still_refuses_the_whole_zip(tmp_path: Path) -> None:
     hostile = _zip_bytes({"../evil.txt": b"hostile"})
     archive = _write(tmp_path / "outer.zip", _zip_bytes({"data.xyz": b"?", "inner.zip": hostile}))

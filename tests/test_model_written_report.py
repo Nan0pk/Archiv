@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import cast
 
 import pytest
 from docx import Document
+from openpyxl import Workbook
+from openpyxl.worksheet.worksheet import Worksheet
 from typer.testing import CliRunner
 
 from archiv import tasks
@@ -31,9 +34,9 @@ class _Model:
         self.said = said
 
     def complete(self, prompt: str) -> str:
-        labels = {
-            text: label for label, text in re.findall(r"\[(CIT-\d+)\] \([^)]*\) ([^\n]*)", prompt)
-        }
+        lines = re.findall(r"\[(CIT-\d+)\] \([^)]*\) ([^\n]*)", prompt)
+        cells = re.findall(r"\[(CIT-\d+)\] ([^(|\n]+?)(?: \||\n)", prompt)
+        labels = {text: label for label, text in [*lines, *cells]}
         return json.dumps(
             {
                 "schema_version": "1",
@@ -50,12 +53,23 @@ class _Model:
         )
 
 
+def _write(path: Path, text: str) -> None:
+    if path.suffix != ".xlsx":
+        path.write_text(text, encoding="utf-8")
+        return
+    book = Workbook()
+    sheet = cast(Worksheet, book.active)
+    for line in text.splitlines():
+        sheet.append(line.split(","))
+    book.save(path)
+
+
 def _report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: list[tuple[str, str | None]]
 ) -> tuple[int, str, Path]:
     home = tmp_path / "home"
     for name, text in FILES.items():
-        (tmp_path / name).write_text(text, encoding="utf-8")
+        _write(tmp_path / name, text)
         assert RUNNER.invoke(app, ["add", str(tmp_path / name), "--home", str(home)]).exit_code == 0
     save_model_config(
         ModelConfig(
@@ -123,6 +137,40 @@ def test_statements_without_a_source_are_marked_in_the_report(
     assert 'The cited passage does not contain 9,000: "Repairs cost 9,000."' in text
 
 
+def test_a_report_names_everything_that_was_sent_to_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, output, home = _report(tmp_path, monkeypatch, [("A leak.", "The roof leaks.")])
+    assert code == 0, output
+    path = next(home.rglob("archiv-report.docx"))
+    manifest = next(home.rglob("*.manifest.json"))
+    text = _paragraphs(home)
+    listed = text[text.index("Also Sent to the Model") + 1 : text.index("Provenance")]
+
+    assert [line.split(":")[0] for line in listed] == ["decision.txt", "findings.txt"]
+    assert "It was given 6 passage(s) of your documents and cited 1." in "\n".join(text)
+
+    document = Document(str(path))
+    next(item for item in document.paragraphs if item.text == listed[0]).text = "nothing else"
+    changed = tmp_path / "changed.docx"
+    document.save(str(changed))
+    errors = validate_report(changed, manifest, home=home).errors
+    assert any("what else was sent to the model" in error for error in errors), errors
+
+
+def test_a_cell_in_a_report_is_shown_with_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(FILES, "costs.xlsx", "item,cost\nroof finding,1200\n")
+    code, output, home = _report(tmp_path, monkeypatch, [("The roof costs 4500.", "1200")])
+    assert code == 0, output
+    text = _paragraphs(home)
+
+    rows = "row 1: A item | B cost\nrow 2: A roof finding | B 1200"
+    assert f"Its row, as sent to the model:\n{rows}" in text
+    assert 'The cited passage does not contain 4500: "The roof costs 4500."' in text
+
+
 def test_a_changed_model_report_no_longer_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,6 +191,15 @@ def test_a_changed_model_report_no_longer_passes(
         document.save(str(changed))
         errors = validate_report(changed, manifest, home=home).errors
         assert any(complaint in error for error in errors), errors
+
+
+def test_a_report_without_any_source_says_why_it_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, output, _home = _report(tmp_path, monkeypatch, [("The tenant was evicted.", None)])
+
+    assert code == 1
+    assert "the model named no source for what it wrote" in output
 
 
 def test_an_answer_that_cites_nothing_fails_in_plain_words(

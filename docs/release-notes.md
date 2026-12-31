@@ -21,11 +21,12 @@
   model copied every passage word for word. The report numbers only the sources the model
   cited, and each label is tied to its passage when it is written.
 - `ask` and `report` say plainly what was checked: that a cited passage exists and is
-  unchanged, not that it says what the answer says. They show the cited passage, or the whole
-  table row for a cell, beside the answer. They mark a statement without a source and point
-  out a number that the cited passage does not contain. Passages the model did not cite are
-  no longer listed as "Verified Sources", and a label typed by the model itself can no longer
-  pass for one of Archiv's.
+  unchanged, not that it says what the answer says. `ask` prints the cited passage under the
+  answer; a report has it in its appendix. For a table cell, both show the part of its row
+  that was sent. They mark a statement without a source and point out a number that the cited
+  passage does not contain. Passages the model did not cite are no longer listed as "Verified
+  Sources", but both still name everything that was sent. A label or a heading typed by the
+  model itself can no longer pass for one of Archiv's.
 - `report --deterministic` finds a request in ordinary words, not only an exact phrase.
 - The question sent to the model is kept short enough for a small model. Eight full PDF pages
   used to be sent whole, more than Ollama keeps by default on an ordinary computer, and the

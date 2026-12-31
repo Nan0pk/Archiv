@@ -534,7 +534,7 @@ def test_generated_docx_provenance_section_states_the_true_origin(
 
     assert "Model identity: remote-evaluation (a-model-name)" in text
     assert "Model ran on: computers not controlled by the archive owner" in text
-    assert "the text of the sources listed above was sent there" in text
+    assert "the text of the passages listed above, cited or not, was sent there" in text
     assert "Model identity: disabled" not in text
 
 

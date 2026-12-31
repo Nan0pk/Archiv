@@ -25,11 +25,13 @@ from archiv.report_contracts import (
     ReportManifest,
     ReportValidation,
 )
-from archiv.reports.formatting import format_locator
+from archiv.reports.formatting import format_locator, places_by_document
 from archiv.search import CitationChecker
 
 MODEL_FINDINGS = "2"
 """The manifest's `schema_version` when a model wrote the findings in its own words."""
+ALSO_SENT = "Also Sent to the Model"
+"""The section that lists what the model was given but did not cite."""
 
 _TRAILING_LABELS = re.compile(r"(?: \[\d+\])+$")
 
@@ -72,6 +74,7 @@ def _check_model_findings(
 
     Every statement ends with the label of a listed source or says that it has none, every
     listed source is cited, and the exact text of every listed source is in the appendix.
+    Whatever else the model was given is listed as well.
     """
 
     listed = {f"[{source.number}]" for source in manifest.sources}
@@ -89,6 +92,8 @@ def _check_model_findings(
             errors.append(f"inline citation [{source.number}] missing from its finding")
         if not any(source.excerpt in text for text in sections.get("Source Appendix", [])):
             errors.append(f"citation {source.number} excerpt missing from appendix")
+    if places_by_document(manifest.also_sent) != sections.get(ALSO_SENT, []):
+        errors.append("the list of what else was sent to the model does not match the manifest")
 
 
 def _render_docx(path: Path, output_dir: Path) -> Path:

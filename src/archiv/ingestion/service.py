@@ -180,8 +180,10 @@ def _add_member(
 ) -> None:
     """Add one file from inside a container, or note its name and why it was left out.
 
-    Only a kind of file Archiv does not read, or a damaged one, is left out. A safety
-    limit (LimitExceededError) is not caught here, so it still refuses the whole container.
+    Left out are a kind of file Archiv does not read, a damaged one, and one that its own
+    reader refuses, such as a picture with too many pixels. A limit of the container itself
+    (LimitExceededError: size, depth, unsafe path), and running out of memory or time, are
+    not caught here, so they still refuse the whole container.
     """
 
     try:
