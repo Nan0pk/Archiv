@@ -58,3 +58,12 @@ def test_a_word_that_merely_resembles_the_account_name_is_not_a_match(tmp_path: 
     hits = files_containing(tmp_path, str(Path.home()))
 
     assert hits == []
+
+
+def test_an_xml_closing_tag_is_not_a_path_but_the_same_text_elsewhere_is(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    (tmp_path / "tag.xml").write_text("<account>text</account>", encoding="utf-8")
+    (tmp_path / "leak.xml").write_text("<a>/account/file</a></account>", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+
+    assert files_containing(tmp_path, "/account") == [tmp_path / "leak.xml"]

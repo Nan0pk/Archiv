@@ -96,10 +96,10 @@ def _window(home: Path):  # type: ignore[no-untyped-def]
 
 
 def test_library_is_one_scrollable_table_with_a_count(tmp_path: Path) -> None:
-    from tkinter import ttk
-
     test_persistent_document_and_failure_views_use_ledger(tmp_path)
     root, app = _window(tmp_path)
+    from tkinter import ttk
+
     try:
         app._show("Needs attention")  # pyright: ignore[reportPrivateUsage]
         tables = [w for w in app.body.winfo_children() if isinstance(w, ttk.Treeview)]
@@ -114,9 +114,9 @@ def test_library_is_one_scrollable_table_with_a_count(tmp_path: Path) -> None:
 
 
 def test_empty_search_says_so_and_runs_nothing(tmp_path: Path) -> None:
+    root, app = _window(tmp_path)
     from tkinter import ttk
 
-    root, app = _window(tmp_path)
     try:
         app._show("Search")  # pyright: ignore[reportPrivateUsage]
         button = next(

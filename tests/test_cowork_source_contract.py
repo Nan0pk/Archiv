@@ -187,9 +187,54 @@ def test_current_source_wrapping_environment_and_result_is_accepted(tmp_path: Pa
     assert code == 0 and report["compatible"] is True
 
 
+_PIPES = 'stdio: ["pipe", "pipe", "pipe"]'
+_PIPES_OR_SALESFORCE = (
+    'stdio: bindSalesforce ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"]'
+)
+_MASKED = "const reply = redactMcpCallResult(result as MCPCallResult);"
+
+
+def _tool_call_method(*lines: str) -> str:
+    body = "".join(f"    {line}\n" for line in lines)
+    return f"\n  private async executeToolCall(\n    name: string,\n  ) {{\n{body}  }}\n"
+
+
+def test_current_source_returning_the_masked_result_later_is_accepted(tmp_path: Path) -> None:
+    root, lock = _snapshot(tmp_path)
+    transport = root / TRANSPORT
+    transport.write_text(transport.read_text().replace(_PIPES, _PIPES_OR_SALESFORCE))
+    connection = root / CONNECTION
+    connection.write_text(
+        connection.read_text().replace(
+            "return result as MCPCallResult",
+            _tool_call_method(
+                _MASKED, "if (missing) {", "  return { isError: true };", "}", "return reply;"
+            ),
+        )
+    )
+    code, report = _check(root, lock, "current")
+    assert code == 0 and report["compatible"] is True
+
+
 @pytest.mark.parametrize(
     ("path", "old", "new"),
     (
+        (TRANSPORT, _PIPES, 'stdio: bindSalesforce ? ["pipe"] : ["pipe", "pipe", "pipe"]'),
+        (
+            TRANSPORT,
+            _PIPES,
+            _PIPES_OR_SALESFORCE.replace(': ["pipe", "pipe"', ': ["pipe", "ignore"'),
+        ),
+        (
+            CONNECTION,
+            "return result as MCPCallResult",
+            _tool_call_method(_MASKED, "return undefined;"),
+        ),
+        (
+            CONNECTION,
+            "return result as MCPCallResult",
+            _tool_call_method(_MASKED) + "\n  async other() {\n    return reply;\n  }\n",
+        ),
         (TRANSPORT, "...process.env", "...safeEnv"),
         (TRANSPORT, "...process.env", "...withoutVaultTokens(otherEnv)"),
         (CONNECTION, "return result as MCPCallResult", "return undefined"),

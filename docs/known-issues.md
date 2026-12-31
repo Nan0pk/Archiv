@@ -424,6 +424,16 @@ They were still open on GitHub as of 2026-11-17; dismissing them (reasons below)
   evidence outside CoWork. The lock was not changed.
 - **2026-11-17:** after [#282](https://github.com/Nan0pk/Archiv/pull/282) the job passes
   on `main` again; the whole `Field trial` workflow succeeded on `c4b9cf6`.
+- **2026-12-31: third drift.** The job had been failing since 2026-12-27. The CoWork revision
+  read was `main` at `a0f1ab7`. `StdioTransport.ts` opens a fourth channel to the server it
+  starts, but only for CoWork's own Salesforce server; every other server still gets the same
+  three pipes. `MCPServerConnection.ts` keeps the masked result in a constant and returns it
+  at the end of the same method. It returns an error instead only when a tool asks for a
+  "write receipt", which no Archiv tool does. The checker accepts these two spellings and
+  nothing looser. The transport also imports the `uuid` package now, so the `current` jobs
+  install that one package, in the version CoWork asks for and without install scripts.
+  With both changes the source check, the transport probe and the check of its evidence
+  passed on `a0f1ab7`, run in a cloud container. The lock was not changed.
 - Future upstream drift can still fail this early-warning check; investigate it rather
   than skipping the job. Changing the pinned revision remains a separate manual decision.
 
@@ -801,7 +811,7 @@ this is for the owner to decide. Folding on the search side cannot undo reversed
 Typer 0.29.0 (released 9 November 2026) changed how a command describes its options, so the
 desktop window's console showed plain text boxes where file pickers and drop-downs belong.
 Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read both forms
-([#294](https://github.com/Nan0pk/Archiv/pull/294)). It now allows `typer>=0.12,<0.30`.
+([#294](https://github.com/Nan0pk/Archiv/pull/294)). It now allows `typer>=0.12,<0.31`.
 
 ## Memory: building without a model over a collection that was read by a model
 

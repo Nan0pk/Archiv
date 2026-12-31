@@ -71,7 +71,7 @@ The `CoWork upstream regression` workflow has two independent jobs:
 - **pinned** checks the exact locked revision and every recorded Git blob before running the transport test;
 - **current** checks upstream `main` at workflow start and records its exact commit without changing the lock.
 
-Both jobs use CoWork's actual `StdioTransport.ts` through a pinned `tsx` runner. They do not install or build the Electron application. This isolates the boundary that Archiv depends on while avoiding unrelated desktop dependencies.
+Both jobs use CoWork's actual `StdioTransport.ts` through a pinned `tsx` runner. They do not install or build the Electron application. The current job installs one package, `uuid`, because CoWork's transport imports it since December 2026. This isolates the boundary that Archiv depends on while avoiding unrelated desktop dependencies.
 
 The source check reads the classic `PROTOCOL_VERSION` declaration from the inspected
 CoWork revision. The transport probe sends that version, requires the server to agree,

@@ -35,7 +35,7 @@ jobs:
       - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:
           inputs: ./dist/*
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5
         with:
           # Every 0.1.0aN tag so far is an alpha; remove this for a stable release.
           prerelease: true
