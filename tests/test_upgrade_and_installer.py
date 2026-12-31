@@ -6,6 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from rtl_pdf_support import Page, drawn
+
 from archiv import __version__ as ARCHIV_VERSION
 
 REPO_ROOT = Path(__file__).parents[1].resolve()
@@ -98,6 +101,21 @@ def test_fedora_installer_local_source_and_upgrade(tmp_path: Path) -> None:
     )
     assert json.loads(doc_res.stdout)["status"] == "ok"
 
+    # The installed copy, not this checkout, reads an Urdu PDF so that typed words find it.
+    page = Page()
+    page.draw(drawn(["کرایہ", "ہر", "ماہ", "ادا", "ہوگا"]), x=60, y=700)
+    pdf = page.save(tmp_path / "lease.pdf")
+    subprocess.run([str(archiv_bin), "add", str(pdf)], env=env, check=True, timeout=120)
+    found = subprocess.run(
+        [str(archiv_bin), "find", "کرایہ ہر ماہ"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+        timeout=120,
+    )
+    assert "کرایہ ہر ماہ ادا ہوگا" in found.stdout
+
     install_json_path = prefix / "install.json"
     assert install_json_path.is_file()
     meta = json.loads(install_json_path.read_text(encoding="utf-8"))
@@ -170,6 +188,56 @@ def test_an_upgrade_that_does_not_run_leaves_the_old_version_in_use(tmp_path: Pa
     assert result.returncode != 0
     assert "does not run, so it was not put to use" in result.stderr
     assert (prefix / "current").resolve() == old
+
+
+@pytest.mark.parametrize(
+    ("before", "told"),
+    [("nothing", False), ("without the add-on", True), ("with the add-on", False)],
+)
+def test_an_upgrade_says_that_stored_pdfs_keep_their_old_text(
+    tmp_path: Path, before: str, told: bool
+) -> None:
+    prefix = tmp_path / "archiv-alpha"
+    if before != "nothing":
+        python = prefix / "versions" / "9.9.8" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        # Stands in for the old copy's Python, asked whether it has the PDF reader.
+        python.write_text(
+            f"#!/bin/bash\nexit {0 if before == 'with the add-on' else 1}\n", encoding="utf-8"
+        )
+        python.chmod(0o755)
+        (prefix / "current").symlink_to(python.parents[1])
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "archiv-core"\nversion = "9.9.9"\n', encoding="utf-8"
+    )
+    # A stand-in for python3: the environment it makes only pretends to install and run.
+    fake = tmp_path / "fake-bin" / "python3"
+    fake.parent.mkdir()
+    fake.write_text(
+        '#!/bin/bash\nif [[ "$1 $2" == "-m venv" ]]; then\n'
+        '  mkdir -p "$3/bin"\n'
+        "  for name in python archiv; do\n"
+        "    printf '#!/bin/bash\\nexit 0\\n' > \"$3/bin/$name\"\n"
+        '    chmod +x "$3/bin/$name"\n  done\nelse\n'
+        f'  exec "{sys.executable}" "$@"\nfi\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--source", str(source), "--skip-system-packages"]
+        + ["--prefix", str(prefix), "--bin-dir", str(tmp_path / "bin")],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"},
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("PDFs already in your library keep their old text" in result.stdout) is told
+    assert "archiv setup" in result.stdout
 
 
 def _requested_urls(tmp_path: Path, ref: str) -> list[str]:

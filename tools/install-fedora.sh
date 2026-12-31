@@ -196,6 +196,12 @@ PY
 }
 
 VERSION_DIR="$PREFIX/versions/$VERSION"
+# A copy installed before the PDF add-on was included read PDFs with a simpler reader.
+PDF_READER_IS_NEW=0
+if [[ -e "$PREFIX/current" ]] \
+  && ! "$PREFIX/current/bin/python" -c 'import pdfplumber' >/dev/null 2>&1; then
+  PDF_READER_IS_NEW=1
+fi
 # Installing the same version again: keep the working copy until the new one runs.
 PREVIOUS_DIR="$VERSION_DIR.previous"
 if [[ -d "$VERSION_DIR" && ! -d "$PREVIOUS_DIR" ]]; then
@@ -205,7 +211,8 @@ rm -rf "$VERSION_DIR"
 mkdir -p "$VERSION_DIR" "$BIN_DIR"
 python3 -m venv "$VERSION_DIR"
 "$VERSION_DIR/bin/python" -m pip install --upgrade pip
-"$VERSION_DIR/bin/python" -m pip install "$SOURCE_DIR"
+# The pdf add-on reads lines and tables, and Urdu and Arabic in the right order.
+"$VERSION_DIR/bin/python" -m pip install "${SOURCE_DIR}[pdf]"
 "$VERSION_DIR/bin/archiv" doctor --json >/dev/null || {
   echo "The new copy of Archiv does not run, so it was not put to use." >&2
   exit 1
@@ -241,4 +248,12 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "Add $BIN_DIR to PATH, then open a new shell." ;;
 esac
+if ((PDF_READER_IS_NEW)); then
+  cat <<'EOF'
+This version reads PDFs better: lines, tables, and Urdu and Arabic text.
+PDFs already in your library keep their old text. To read them again:
+  archiv add --rebuild-derived FOLDER
+Citations saved from their old text will then no longer validate.
+EOF
+fi
 echo "Next: run  archiv setup  to choose your library folder, documents and AI model."

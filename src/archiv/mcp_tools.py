@@ -87,6 +87,7 @@ def archiv_search(
             kind=kind,
             object_sha256=object_sha256,
             limit=limit,
+            across_lines=True,
         )
         return {
             "count": len(results),

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,13 @@ try:
     from pdfplumber.utils.text import extract_words
 except ImportError:  # pragma: no cover
     pdfplumber = extract_words = None
+
+# Two columns: how wide the gap between them must be, in points (between two words it is about
+# 3), how far it may lie from the middle, as a part of the page's width, and how many lines each
+# side must have.
+COLUMN_GAP = 12.0
+COLUMN_OFF_CENTRE = 0.08
+COLUMN_LINES = 2
 
 
 def _extract_outlines(
@@ -148,6 +156,52 @@ def _cluster_words_into_lines(
     return lines
 
 
+def _column_gap(lines: list[list[dict[str, Any]]], page_width: float) -> float:
+    """Where the gap between two columns is: the place near the middle most lines leave free."""
+
+    middle = page_width / 2.0
+    reach = int(page_width * COLUMN_OFF_CENTRE)
+    free = [
+        (float(before["x1"]) + COLUMN_GAP / 2, float(after["x0"]) - COLUMN_GAP / 2)
+        for line in lines
+        for before, after in pairwise(line)
+    ]
+    return max(
+        (middle + step for step in range(-reach, reach + 1)),
+        key=lambda x: (sum(start <= x <= end for start, end in free), -abs(x - middle)),
+    )
+
+
+def _column_groups(
+    words: list[dict[str, Any]], page_width: float
+) -> list[tuple[int | None, list[dict[str, Any]]]]:
+    """Split a page's words into the blocks to read one after another, with their column.
+
+    Two columns are lines that all leave the same gap near the middle of the page. One line
+    across that gap, such as a title or an ordinary full-width line, ends the columns above it.
+    """
+
+    lines = _cluster_words_into_lines(words)
+    gap = _column_gap(lines, page_width)
+    groups: list[tuple[int | None, list[dict[str, Any]]]] = []
+    for across, block in groupby(
+        lines,
+        key=lambda line: any(
+            float(w["x0"]) < gap + COLUMN_GAP / 2 and float(w["x1"]) > gap - COLUMN_GAP / 2
+            for w in line
+        ),
+    ):
+        printed = list(block)
+        left = [[w for w in line if float(w["x1"]) <= gap] for line in printed]
+        right = [[w for w in line if float(w["x0"]) >= gap] for line in printed]
+        if across or min(sum(map(bool, left)), sum(map(bool, right))) < COLUMN_LINES:
+            groups.append((None, [w for line in printed for w in line]))
+        else:
+            groups.append((1, [w for line in left for w in line]))
+            groups.append((2, [w for line in right for w in line]))
+    return groups
+
+
 def _extract_layout_page_segments(
     page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
 ) -> list[NormalizedSegment]:
@@ -167,31 +221,11 @@ def _extract_layout_page_segments(
     if not body_words:
         return []
 
-    # Detect multi-column layout by checking for a central gutter
     page_width = float(getattr(page, "width", 612.0))
-    mid = page_width / 2.0
-    gutter_margin = 15.0
-
-    has_left = any(float(w["x1"]) < mid - gutter_margin for w in body_words)
-    has_right = any(float(w["x0"]) > mid + gutter_margin for w in body_words)
-    crosses_gutter = any(
-        float(w["x0"]) < mid - gutter_margin and float(w["x1"]) > mid + gutter_margin
-        for w in body_words
-    )
-
-    if has_left and has_right and not crosses_gutter:
-        column_groups = [
-            # By its middle, so that a word printed across the middle of the page is kept.
-            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 <= mid],
-            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 > mid],
-        ]
-    else:
-        column_groups = [body_words]
-
     segments: list[NormalizedSegment] = []
     line_counter = 1
 
-    for col_idx, col_words in enumerate(column_groups, 1):
+    for column, col_words in _column_groups(body_words, page_width):
         lines = _cluster_words_into_lines(col_words)
         for line in lines:
             line_text = " ".join(str(w["text"]) for w in line).strip()
@@ -206,8 +240,8 @@ def _extract_layout_page_segments(
                 "bbox": [round(x0, 2), round(top, 2), round(x1, 2), round(bottom, 2)],
                 "line": line_counter,
             }
-            if len(column_groups) > 1:
-                loc["column"] = col_idx
+            if column is not None:
+                loc["column"] = column
             segments.append(NormalizedSegment(locator=loc, text=line_text))
             line_counter += 1
 

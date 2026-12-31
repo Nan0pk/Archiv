@@ -779,7 +779,9 @@ here, so **the repair has not been measured on it**.
   folder again. For a single document, run `archiv rebuild-derived` with its identifier and then
   `archiv rebuild-search-index`; without the second step it still cannot be found. Citations
   saved from the old text of such a PDF then no longer validate, and have to be made again.
-- The Fedora installer does not install the `pdf` add-on. Without it, `pypdf` reads the page:
+- The Fedora installer includes the `pdf` add-on since 31 December 2026. A copy installed before
+  that, or with a plain `pip install`, does not have it: run the installer again, or install
+  `archiv-core[pdf]`. Without it, `pypdf` reads the page:
   display shapes are now replaced there too, but words can be split, joined or misplaced, and
   numbers moved. On the same files 0.00 to 0.89 of the words were right, worst for Nastaliq.
 
@@ -797,9 +799,40 @@ here, so **the repair has not been measured on it**.
 - A line with both English and right-to-left words has no certain order. Archiv goes by the
   page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
 - Three or more rows of labels and values without lines around them look like two columns, so
-  all the labels are read first and then all the values. English pages have the same fault.
+  all the labels are read first and then all the values. On other pages two rows are enough.
 - A vowel mark placed exactly between two letters may be given to the wrong one of them.
 - Slanted or sideways right-to-left text is still stored backwards.
+
+## Ordinary PDF pages were cut down the middle (fixed)
+
+**What was wrong.** With the `pdf` add-on, a page counted as two columns unless one single word
+covered the middle of the page by 15 points on each side. Few words are that long, so an ordinary
+one-column page was often cut in half: the left halves of its lines were stored first, then the
+right halves.
+
+**What happens now.** Two columns are lines that all leave the same gap, 12 points or wider, near
+the middle of the page. A line across that gap ends the columns above it, so a title is read
+before the columns below it.
+
+**Measured** on Mozilla's 1,136 PDFs, against the order Poppler's `pdftotext` reads them in: of the
+pages that changed, 89 agree better, 149 about the same and 13 less. Those 13 include forms and
+book indexes. No word was gained or lost.
+
+PDFs already added with the add-on need the rebuild described above.
+
+## A phrase over the end of a line was not found (fixed)
+
+Text files, and PDFs read with the `pdf` add-on, are stored line by line, so that a citation
+points to a line. `archiv find` looked inside one line at a time, so a phrase that ran over the
+end of a line was not found. On a made-up one-page lease read this way, 81 of its 106 six-word
+phrases were found; now all are. Each line that holds a part of the phrase is listed as a match of
+its own, with its own citation. The desktop window, `archiv search` and the MCP search tool do the
+same. `archiv ask` and reports do not: they search inside one line at a time. `ask` also sends the
+model the lines around a match.
+
+- A word split by a hyphen at the end of a line is still not found as one word.
+- In a library of a million lines, a search for two of the commonest words, such as `of the`,
+  took 2.7 seconds; for rarer words the extra time was too short to notice.
 
 ## Words printed across the middle of a PDF page were dropped (fixed)
 
