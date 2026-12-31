@@ -10,9 +10,16 @@ from reportlab.pdfgen import canvas
 from typer.testing import CliRunner
 
 from archiv.cli import app
+from archiv.contracts import NormalizedSegment
 from archiv.ingestion import ingest_file
+from archiv.ingestion import normalize_pdf as reader
 from archiv.ingestion.normalize_pdf import normalize_pdf
-from archiv.search import count_matches, rebuild_search_index, search_documents
+from archiv.search import (
+    count_matches,
+    rebuild_search_index,
+    retrieve_evidence,
+    search_documents,
+)
 
 LINES = [
     "The landlord shall return the security",
@@ -114,8 +121,8 @@ def _columns_pdf(path: Path, gap_at: float) -> Path:
         72, 740, "A title that is wide enough to run right across the middle of the page"
     )
     for row in range(4):
-        page.drawRightString(gap_at - 8, 700 - 14 * row, f"left column line {row} is here")
-        page.drawString(gap_at + 8, 700 - 14 * row, f"right column line {row} is here")
+        page.drawRightString(gap_at - 8, 700 - 14 * row, f"the left column has running text {row}")
+        page.drawString(gap_at + 8, 700 - 14 * row, f"the right column has running text {row}")
     page.drawString(72, 620, "A closing line that also runs right across the middle of the page")
     page.save()
     return path
@@ -133,8 +140,8 @@ def test_two_columns_are_read_one_after_the_other_below_the_title(
 
     assert [(segment.locator.get("column"), segment.text) for segment in segments] == [
         (None, "A title that is wide enough to run right across the middle of the page"),
-        *((1, f"left column line {row} is here") for row in range(4)),
-        *((2, f"right column line {row} is here") for row in range(4)),
+        *((1, f"the left column has running text {row}") for row in range(4)),
+        *((2, f"the right column has running text {row}") for row in range(4)),
         (None, "A closing line that also runs right across the middle of the page"),
     ]
 
@@ -160,3 +167,113 @@ def test_an_ordinary_page_is_not_cut_down_the_middle(tmp_path: Path) -> None:
     assert [segment.text for segment in segments] == lines
     home = _library(tmp_path, path)
     assert _found(home, "owner of the flat and is to keep it") == lines[:2]
+
+
+@pytest.mark.parametrize("above", ["nothing", "a sentence", "two address blocks"])
+@pytest.mark.parametrize("unit", ["", "Rs. "])
+def test_an_amount_stays_beside_its_label(tmp_path: Path, above: str, unit: str) -> None:
+    """Read as columns, the question below got the rent's amount for the deposit."""
+
+    rows = {
+        "Monthly rent": "45,000",
+        "Security deposit": "90,000",
+        "Repairs": "1,200",
+        "Late fee": "500",
+    }
+    path = tmp_path / "statement.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.setFont("Helvetica", 10)
+    if above == "a sentence":
+        page.drawString(
+            72, 660, "This is what the tenant has to pay under the lease of the flat in"
+        )
+    if above == "two address blocks":
+        for row in range(6):
+            page.drawString(72, 734 - 14 * row, f"House {row} on the long street of the owner")
+            page.drawString(330, 734 - 14 * row, f"House {row} on the short road of the tenant")
+    for row, (label, amount) in enumerate(rows.items()):
+        page.drawString(72, 640 - 14 * row, label)
+        page.drawRightString(540, 640 - 14 * row, unit + amount)
+    page.save()
+    home = _library(tmp_path, path)
+
+    for label, amount in rows.items():
+        assert _found(home, f"{label} {unit}{amount}") == [f"{label} {unit}{amount}"]
+    evidence = retrieve_evidence("How much is the security deposit?", home=home).results
+    assert f"Security deposit {unit}90,000" in [passage.text for passage in evidence]
+
+
+def test_a_page_that_cannot_be_laid_out_is_read_simply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One page that pdfplumber cannot read used to refuse the whole file."""
+
+    path = tmp_path / "three.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    for number in (1, 2, 3):
+        for x in (72, 172, 272):
+            page.line(x, 600, x, 640)
+        for y in (600, 620, 640):
+            page.line(72, y, 272, y)
+        page.drawString(76, 605, f"cell {number}")
+        page.drawString(72, 700, f"Text of page {number}")
+        page.showPage()
+    page.save()
+    read_lines = reader._extract_layout_page_segments  # pyright: ignore[reportPrivateUsage]
+
+    def fail_on_the_second(page: object, number: int, boxes: list[object]) -> object:
+        if number == 2:
+            raise KeyError("damaged")
+        return read_lines(page, number, boxes)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(reader, "_extract_layout_page_segments", fail_on_the_second)
+    document = normalize_pdf(path, "0" * 64, source_name=path.name, media_type="application/pdf")
+
+    second = [segment for segment in document.segments if segment.locator["page"] == 2]
+    assert [set(segment.locator) for segment in second] == [{"page"}]
+    assert second[0].text.count("cell 2") == second[0].text.count("Text of page 2") == 1
+    assert [table.locator["page"] for table in document.tables] == [1, 3]
+    assert document.metadata["pages_read_without_layout"] == [2]
+    assert {"Text of page 1", "Text of page 3"} <= {s.text for s in document.segments}
+
+
+def test_words_drawn_close_together_stay_apart(tmp_path: Path) -> None:
+    """Small print with narrow gaps and no blanks was stored as one long word."""
+
+    line = "the notice must be sent by registered post to the address of the owner"
+    path = tmp_path / "small.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.setFont("Helvetica", 8)
+    x = 72.0
+    for word in line.split():
+        page.drawString(x, 700, word)
+        x += page.stringWidth(word, "Helvetica", 8) + 1.8
+    page.save()
+
+    segments = normalize_pdf(
+        path, "0" * 64, source_name=path.name, media_type="application/pdf"
+    ).segments
+
+    assert [segment.text for segment in segments] == [line]
+    assert "line" in segments[0].locator
+
+
+def test_a_page_that_loses_words_line_by_line_is_stored_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "font.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.drawString(72, 700, "Security deposit")
+    page.drawString(72, 680, "Monthly rent")
+    page.save()
+
+    def garbled(page: object, number: int, boxes: list[object]) -> list[NormalizedSegment]:
+        return [NormalizedSegment(locator={"page": number, "line": 1}, text="(cid:3)(cid:4)")]
+
+    monkeypatch.setattr(reader, "_extract_layout_page_segments", garbled)
+    document = normalize_pdf(path, "0" * 64, source_name=path.name, media_type="application/pdf")
+
+    assert [(s.locator, s.text) for s in document.segments] == [
+        ({"page": 1}, "Security deposit\nMonthly rent")
+    ]
+    assert document.metadata["pages_read_without_layout"] == [1]

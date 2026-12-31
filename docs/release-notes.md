@@ -124,8 +124,10 @@
 - **The installer now includes the `pdf` add-on.** PDFs you add from now on are stored line by
   line, with tables, instead of page by page, so a citation points to the line. PDFs already in
   your library are not touched until you rebuild them. The installer tells you so when it applies.
-- With the add-on, an ordinary one-column page was often read as two columns, which put its lines
-  in the wrong order. That is fixed; rebuild PDFs that were added with the add-on.
+  Adding PDFs takes longer: a book of 352 pages took 19 seconds instead of 2.
+- With the add-on, many ordinary pages were read badly: lines in the wrong order, amounts apart
+  from their labels, words joined, or the whole file refused. That is fixed; rebuild PDFs that
+  were added with the add-on.
 - With the same add-on, a short word printed across the middle of a page was left out in some
   PDFs, in any language. It is kept now. The same rebuild brings back what is missing.
 - pypdf is updated from 7.0.0 to 7.4.2. Some PDFs store bookmark titles and comments as UTF-8

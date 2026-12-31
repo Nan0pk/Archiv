@@ -798,27 +798,45 @@ here, so **the repair has not been measured on it**.
   a number (`45000-`) is stored in front of it.
 - A line with both English and right-to-left words has no certain order. Archiv goes by the
   page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
-- Three or more rows of labels and values without lines around them look like two columns, so
-  all the labels are read first and then all the values. On other pages two rows are enough.
+- Rows of long labels and long values without lines around them can look like two columns, so
+  all the labels are read first and then all the values. Short labels and amounts stay together.
 - A vowel mark placed exactly between two letters may be given to the wrong one of them.
 - Slanted or sideways right-to-left text is still stored backwards.
 
-## Ordinary PDF pages were cut down the middle (fixed)
+## The `pdf` add-on read many ordinary pages worse than no add-on (fixed)
 
-**What was wrong.** With the `pdf` add-on, a page counted as two columns unless one single word
-covered the middle of the page by 15 points on each side. Few words are that long, so an ordinary
-one-column page was often cut in half: the left halves of its lines were stored first, then the
-right halves.
+Found on 31 December 2026, before the installer included the add-on. Copies that had the add-on
+before then have PDFs stored this way until the rebuild described above.
 
-**What happens now.** Two columns are lines that all leave the same gap, 12 points or wider, near
-the middle of the page. A line across that gap ends the columns above it, so a title is read
-before the columns below it.
+**What was wrong**
+- An ordinary one-column page was often cut in half: the left halves of its lines were stored
+  first, then the right halves. A page counted as two columns unless one single long word covered
+  its middle.
+- Rows of labels and amounts were taken for two columns, so `Security deposit` and its `90,000`
+  were stored apart. `archiv ask` could then be given the amount of another row.
+- In small or tightly set print, the words of a line were joined into one, which no search finds.
+- One page that the add-on could not read made `archiv add` refuse the whole file.
 
-**Measured** on Mozilla's 1,136 PDFs, against the order Poppler's `pdftotext` reads them in: of the
-pages that changed, 89 agree better, 149 about the same and 13 less. Those 13 include forms and
-book indexes. No word was gained or lost.
+**What happens now**
+- Two columns are lines that all leave the same gap near the middle of the page, with running
+  text on both sides. A line across that gap, or a label with its amount, stays whole.
+- The gap that separates two words depends on the size of the letters.
+- A page is stored line by line only if at least 95% of the words that `pypdf` finds on it are
+  there. If not, or if the add-on fails on it, it is stored whole, as without the add-on. The
+  stored document lists such pages under `pages_read_without_layout`.
 
-PDFs already added with the add-on need the rebuild described above.
+**Measured** on 121 files with enough text from Mozilla's public pdf.js collection, against
+Poppler's `pdftotext`: 0.72 of its three-word runs are found with the add-on and 0.70 without; of
+its words, 0.87 with and without. By file, 14 are better, 9 worse and the rest about the same.
+Every file of the 1,136 that is read without the add-on is read with it.
+
+**What is still not right**
+- A label row is known by its short words. A long label, or a value of several words, on rows that
+  look like two columns can still be stored apart.
+- In a book's index, or beside a chart, short lines of two columns can be stored as one line.
+- Line numbers printed in the margin are stored as part of the line.
+- Print made bold by drawing it twice gives doubled letters on a page with right-to-left text.
+- Reading takes longer: a book of 352 pages took 19 seconds instead of 2.
 
 ## A phrase over the end of a line was not found (fixed)
 
@@ -830,7 +848,8 @@ its own, with its own citation. The desktop window, `archiv search` and the MCP 
 same. `archiv ask` and reports do not: they search inside one line at a time. `ask` also sends the
 model the lines around a match.
 
-- A word split by a hyphen at the end of a line is still not found as one word.
+- A word split by a hyphen at the end of a line is still not found as one word, and a phrase is not
+  found across a line that has no words, such as `-----`.
 - In a library of a million lines, a search for two of the commonest words, such as `of the`,
   took 2.7 seconds; for rarer words the extra time was too short to notice.
 

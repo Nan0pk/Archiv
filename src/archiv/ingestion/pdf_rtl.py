@@ -22,6 +22,7 @@ from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import chain, groupby, pairwise, takewhile
+from statistics import median
 from typing import Any
 
 try:
@@ -46,6 +47,12 @@ LINE_STEP = 0.35
 # A line has at most a few letters per word that stand high above it. The limit also keeps the
 # time short on a page made to be slow.
 MOST_RAISED_LETTERS = 60
+# The share of the page's width that the words of a line fill, not counting numbers. A column
+# holds running text, so half of its lines or more fill COLUMN_TEXT. A row whose one side fills
+# less than AMOUNT and the other less than LABEL is a label with its amount, and stays whole.
+COLUMN_TEXT = 0.15
+AMOUNT = 0.1
+LABEL = 0.3
 _UNMAPPED = re.compile(r"\(cid:\d+\)|\x00")
 # Invisible marks that only steer display. The joiner U+200C is kept: Persian spelling uses it.
 _DIRECTION_MARKS = re.compile("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -59,6 +66,22 @@ def is_rtl(character: str) -> bool:
 
 def has_rtl(text: str) -> bool:
     return any(is_rtl(character) for character in text)
+
+
+def has_letter(text: str) -> bool:
+    return any(character.isalpha() for character in text)
+
+
+def is_column(widths: list[float], page_width: float, lines: int) -> bool:
+    """Whether lines whose words are ``widths`` wide are running text, and at least ``lines``."""
+
+    return len(widths) >= lines and median(widths) >= COLUMN_TEXT * page_width
+
+
+def is_label_row(left: float, right: float, page_width: float) -> bool:
+    """Whether a row with words this wide on its two sides is a label with its amount."""
+
+    return min(left, right) < AMOUNT * page_width and max(left, right) < LABEL * page_width
 
 
 def _plain_letter(match: re.Match[str]) -> str:
@@ -474,17 +497,27 @@ def ordered_lines(glyphs: list[Glyph], middle: float) -> list[tuple[int | None, 
     """Give the lines of a page in reading order, each with its column if there are two.
 
     Right-to-left text starts with the right column. A line across the middle, such as a title,
-    is read before the columns below it. Fewer than three lines on a side make no column.
+    is read before the columns below it. Fewer than three lines on a side make no column, and
+    neither do labels or amounts: a row with a label and its amount stays whole.
     """
 
-    lines = group_lines(glyphs)
+    width = 2 * middle
+
+    def whole(line: list[Glyph]) -> bool:
+        sides = _sides(line, middle)
+        return sides is None or (
+            all(sides) and is_label_row(_text_width(sides[0]), _text_width(sides[1]), width)
+        )
+
     result: list[tuple[int | None, list[Glyph]]] = []
-    for across, group in groupby(lines, key=lambda line: _sides(line, middle) is None):
+    for across, group in groupby(group_lines(glyphs), key=whole):
         block = list(group)
         sides = [side for line in block if (side := _sides(line, middle)) is not None]
         left = [line for line, _ in sides if line]
         right = [line for _, line in sides if line]
-        if across or min(len(left), len(right)) < 3:
+        if across or not all(
+            is_column([_text_width(line) for line in side], width, 3) for side in (left, right)
+        ):
             result.extend((None, line) for line in block)
             continue
         columns = (right, left) if is_rtl_page(chain.from_iterable(block)) else (left, right)
@@ -492,6 +525,14 @@ def ordered_lines(glyphs: list[Glyph], middle: float) -> list[tuple[int | None, 
             ordered = group_lines(chain.from_iterable(column))
             result.extend((number, line) for line in ordered)
     return result
+
+
+def _text_width(line: list[Glyph]) -> float:
+    return sum(
+        float(glyph["x1"]) - float(glyph["x0"])
+        for glyph in line
+        if has_letter(str(glyph["text"] or ""))
+    )
 
 
 def _sides(line: list[Glyph], middle: float) -> tuple[list[Glyph], list[Glyph]] | None:
