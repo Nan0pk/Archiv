@@ -174,7 +174,8 @@ COMMAND_GROUPS: list[tuple[str, str, list[str]]] = [
     ),
     (
         "A model off this machine (evaluation archives only)",
-        "Read [Evaluation archives](#evaluation-archives) before using any of these.",
+        "For testing only. Read [Testing with an online model](#testing-with-an-online-model) "
+        "first: these commands can send document text off your computer.",
         [
             "model evaluation status",
             "model evaluation enable",

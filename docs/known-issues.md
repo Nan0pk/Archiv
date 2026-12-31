@@ -936,7 +936,7 @@ Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read 
 - Archiv now opens the address directly: proxy settings are ignored, and a redirect from the
   local server is refused. Checked with a stand-in proxy and a stand-in model on one machine,
   before and after (`tests/test_local_model_is_direct.py`). The hosted model of an
-  [evaluation archive](../README.md#evaluation-archives) still uses the proxy settings, as
+  [evaluation archive](../README.md#testing-with-an-online-model) still uses the proxy settings, as
   reaching the internet may need them.
 - **On 0.1.0a7 or earlier**, if your computer uses a web proxy, add `127.0.0.1` to `no_proxy`
   before using any command that asks a model.
