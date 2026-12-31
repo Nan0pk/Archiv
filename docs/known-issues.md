@@ -829,19 +829,21 @@ before then have PDFs stored this way until the rebuild described above.
 pages on which it gives 30 or more different three-word runs, and copies of one paper were
 counted once: 121 files. Averaged by page and then by file, 0.72 of its
 three-word runs are found with the add-on and 0.70 without; of its words, 0.87 with and without.
-On the runs, 14 files are better by more than 0.05, 9 worse by more than 0.05, and 98 in between.
+On the runs, 14 files are better by more than 0.05, 8 worse by more than 0.05, and 99 in between.
 Every file of the 1,136 that is read without the add-on is read with it.
 
 **What is still not right**
 - A row with a label and its amount is known by a short label and an amount that is mostly digits,
   beside another such row or with a very short label. Directly below two columns of text, with no
   full-width line between, a single row with a longer label, or a value in words, can still be
-  stored apart. In two columns of text, a paragraph whose last line is only a number can still be
+  stored apart. In two columns of text, a paragraph whose short last line is mostly digits can still be
   joined to the line beside it.
 - The 95% check trusts `pypdf`. Where `pypdf` itself reads a page badly, the page is stored whole
   although line by line would be better. A heading with spaced-out letters can have the same effect;
   its page is then cited as a whole.
-- In a book's index, or beside a chart, short lines of two columns can be stored as one line.
+- In a book's index, short lines of two columns can be stored as one line. Beside a chart or a
+  figure, so can full lines, when the column with the figure has fewer than eight full lines of
+  text and more short ones than that.
 - Line numbers printed in the margin are stored as part of the line.
 - Print made bold by drawing it twice gives doubled letters on a page with right-to-left text.
 - Reading takes longer: a book of 352 pages took 19 seconds instead of 2.

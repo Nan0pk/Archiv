@@ -333,3 +333,24 @@ def test_one_amount_below_two_columns_stays_beside_its_label(tmp_path: Path) -> 
     ).segments
 
     assert segments[-1].text == "Total to pay Rs. 90,000"
+
+
+def test_a_figure_in_one_column_does_not_join_the_two(tmp_path: Path) -> None:
+    """The many short labels of a figure hid that the text below them is a column."""
+
+    path = tmp_path / "figure.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.setFont("Helvetica", 10)
+    left = [f"node {row}" for row in range(30)]
+    left += [f"text below the figure, which runs on in line {row}" for row in range(12)]
+    right = [f"text beside the figure, which runs on in line {row}" for row in range(42)]
+    for row, (figure, text) in enumerate(zip(left, right, strict=True)):
+        page.drawString(72, 740 - 14 * row, figure)
+        page.drawString(320, 740 - 14 * row, text)
+    page.save()
+
+    segments = normalize_pdf(
+        path, "0" * 64, source_name=path.name, media_type="application/pdf"
+    ).segments
+
+    assert [segment.text for segment in segments] == left + right

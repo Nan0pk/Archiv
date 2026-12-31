@@ -23,7 +23,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import chain, groupby, pairwise, takewhile
 from operator import itemgetter
-from statistics import median
 from typing import Any
 
 try:
@@ -51,9 +50,11 @@ LINE_STEP = 0.35
 # time short on a page made to be slow.
 MOST_RAISED_LETTERS = 60
 # The share of the page's width that the words of a line fill, not counting numbers. A column
-# holds running text, so half of its lines or more fill COLUMN_TEXT. In a row with a label and its
-# amount, one side fills less than AMOUNT and the other less than LABEL.
+# holds running text, so half of its lines or more fill COLUMN_TEXT, or at least FULL_LINES do:
+# the labels of a figure above the text must not hide that it is a column. In a row with a label
+# and its amount, one side fills less than AMOUNT and the other less than LABEL.
 COLUMN_TEXT = 0.15
+FULL_LINES = 8
 AMOUNT = 0.1
 LABEL = 0.3
 _UNMAPPED = re.compile(r"\(cid:\d+\)|\x00")
@@ -78,7 +79,8 @@ def has_letter(text: str) -> bool:
 def is_column(widths: list[float], page_width: float, lines: int) -> bool:
     """Whether lines whose words are ``widths`` wide are running text, and at least ``lines``."""
 
-    return len(widths) >= lines and median(widths) >= COLUMN_TEXT * page_width
+    full = sum(width >= COLUMN_TEXT * page_width for width in widths)
+    return len(widths) >= lines and (2 * full >= len(widths) or full >= FULL_LINES)
 
 
 def label_rows(rows: list[tuple[Side, Side] | None], page_width: float) -> list[bool]:
