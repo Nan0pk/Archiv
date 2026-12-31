@@ -88,10 +88,31 @@ Ask runs: 0 succeeded, 0 other
 Model: none chosen; search works without one, and `archiv setup` chooses one
 ```
 
-No model was set up, so no `ask` answer is shown. `ask` prints source numbers such as `[1]`
-after each statement, or "(no source given)". "Check These First" lists statements without a
-source and numbers that the cited passage does not contain. "Sources Cited" gives each file
-name, the place in it and the passage text.
+With a small model on the same computer (`llama3.2:3b`), a question looks like this:
+
+```text
+$ archiv ask "What must remain unchanged?"
+Question: What must remain unchanged?
+
+Answer:
+  Canonical originals must remain unchanged to maintain integrity and consistency. [1]
+
+Sources Cited:
+ [1] operations.txt — line 3
+     Operational finding: canonical originals must remain unchanged.
+
+Archiv checked that these passages exist and are unchanged. It cannot check that a passage says what the answer says. Compare them before you rely on the answer.
+The model was also given 5 passage(s) it did not cite: operations.txt, research.md
+
+Model: openai-compatible-loopback (llama3.2:3b)
+Answered by: a model running on this machine
+Run ID: 4cff2c4404a543208b21d7c36aed0528
+```
+
+Compare the two. The passage does not say "to maintain integrity and consistency": the model
+added that. This is why the passage is printed. A statement without a source is marked
+"(no source given)". "Check These First" lists those, and any number that the cited passage does
+not contain.
 
 ## Install
 
