@@ -68,6 +68,90 @@ def test_words_without_drawn_blanks_are_kept_apart(tmp_path: Path) -> None:
     assert _lines(page.save(tmp_path / "gaps.pdf")) == ["مالک مکان"]
 
 
+def _spaced(page: Page, words: list[list[Shape]], *, x: float, y: float, blank_after: int) -> None:
+    """Draw words with only one drawn blank between them; the other gaps are left empty."""
+
+    for number, word in enumerate(words):
+        x = page.draw(word, x=x, y=y) + 4
+        if number == blank_after:
+            page.draw([Shape(" ", 250)], x=x - 4, y=y)
+
+
+def test_one_drawn_blank_does_not_hide_the_other_gaps(tmp_path: Path) -> None:
+    page = Page()
+    english = ["Your", "safety", "is", "important", "to", "us"]
+    _spaced(page, [[Shape(c) for c in w] for w in english], x=60, y=700, blank_after=2)
+    urdu = ["یہ", "قرارداد", "دو", "شرکت", "کا", "ہے"]
+    _spaced(page, [drawn([word]) for word in reversed(urdu)], x=60, y=600, blank_after=2)
+
+    assert _lines(page.save(tmp_path / "blanks.pdf")) == [" ".join(english), " ".join(urdu)]
+
+
+@pytest.mark.parametrize(
+    "number", ["12-05-2024", "+92-300-1234567", "0300-1234567", "10-20", "12/05/2024", "10:30"]
+)
+def test_a_number_is_stored_as_it_is_printed(tmp_path: Path, number: str) -> None:
+    page = Page()
+    page.draw(drawn(["فون", number, "ہے"]), x=60, y=700)
+
+    assert _lines(page.save(tmp_path / "number.pdf")) == [f"فون {number} ہے"]
+
+
+def test_a_list_number_keeps_its_dash_behind_it(tmp_path: Path) -> None:
+    page = Page()
+    end = page.draw(drawn(["کرایہ"]), x=60, y=700)
+    page.draw([Shape(shape) for shape in " -12"], x=end, y=700)
+
+    assert _lines(page.save(tmp_path / "item.pdf")) == ["12- کرایہ"]
+
+
+def test_a_label_in_an_english_document_comes_first(tmp_path: Path) -> None:
+    page = Page()
+    page.draw([Shape(letter) for letter in "This lease is for the flat below."], x=60, y=700)
+    for row, (label, name, rest) in enumerate(
+        (("Owner: ", ["محمد", "علي"], ""), ("Address ", ["شارع", "الملك", "فيصل"], ", Cairo"))
+    ):
+        x = page.draw([Shape(letter) for letter in label], x=60, y=600 - 40 * row)
+        x = page.draw(drawn(name), x=x, y=600 - 40 * row)
+        page.draw([Shape(letter) for letter in rest], x=x, y=600 - 40 * row)
+
+    assert _lines(page.save(tmp_path / "labels.pdf"))[1:] == [
+        "Owner: محمد علي",
+        "Address شارع الملك فيصل, Cairo",
+    ]
+
+
+def test_an_arabic_sentence_in_an_english_document_starts_at_its_right_end(tmp_path: Path) -> None:
+    page = Page()
+    page.draw([Shape(letter) for letter in "This lease is for the flat below."], x=60, y=700)
+    words = ["يدفع", "المستأجر", "مبلغ", "العقد", "رقم", "INV-778"]
+    page.draw([Shape("."), *drawn(words)], x=60, y=600)
+
+    assert _lines(page.save(tmp_path / "bilingual.pdf"))[1:] == [" ".join(words) + "."]
+
+
+def test_text_in_a_table_outline_but_in_no_cell_is_kept(tmp_path: Path) -> None:
+    page = Page()
+    # Three cells of a two-by-two table; the fourth has no lines around it.
+    for x, y in ((100, 640), (100, 600), (250, 640)):
+        page.box(x, y, x + 150, y + 40)
+        page.draw(drawn(["کرایہ"]), x=x + 20, y=y + 15)
+    page.draw(drawn(["گمشدہ"]), x=290, y=615)
+
+    lines = _lines(page.save(tmp_path / "corner.pdf"))
+
+    assert sorted(lines) == sorted(["کرایہ"] * 3 + ["گمشدہ"])
+
+
+def test_a_latin_accent_stays_with_its_latin_letter(tmp_path: Path) -> None:
+    page = Page()
+    end = page.draw([Shape(letter) for letter in "cafe"], x=60, y=700)
+    page.draw([Shape("\u0301", 0)], x=end - 1, y=700)
+    page.draw(drawn(["مالک"]), x=end + 4, y=700)
+
+    assert _lines(page.save(tmp_path / "accent.pdf")) == ["مالک cafe\u0301"]
+
+
 def test_brackets_point_the_right_way(tmp_path: Path) -> None:
     for name, left, right in (("as-drawn", "(", ")"), ("as-typed", ")", "(")):
         page = Page()

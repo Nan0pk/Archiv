@@ -152,8 +152,6 @@ def _extract_layout_page_segments(
     page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
 ) -> list[NormalizedSegment]:
     """Extract layout-aware text lines with bounding boxes and column sorting."""
-    if pdf_rtl.page_has_rtl(page):
-        return _extract_rtl_page_segments(page, page_idx, table_bboxes)
     words = page.extract_words()
     if not words:
         return []
@@ -216,20 +214,26 @@ def _extract_layout_page_segments(
     return segments
 
 
+def _inside(glyph: dict[str, Any], box: tuple[float, float, float, float]) -> bool:
+    across = (float(glyph["x0"]) + float(glyph["x1"])) / 2
+    down = (float(glyph["top"]) + float(glyph["bottom"])) / 2
+    return box[0] <= across < box[2] and box[1] <= down < box[3]
+
+
 def _extract_rtl_page_segments(
-    page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
+    page: Any, page_idx: int, cells: list[tuple[float, float, float, float]]
 ) -> list[NormalizedSegment]:
-    """Extract the lines of a page that holds right-to-left text, in reading order."""
+    """Extract the lines of a page that holds right-to-left text, in reading order.
 
-    def in_any_table(glyph: dict[str, Any]) -> bool:
-        across = (float(glyph["x0"]) + float(glyph["x1"])) / 2
-        down = (float(glyph["top"]) + float(glyph["bottom"])) / 2
-        return any(box[0] <= across < box[2] and box[1] <= down < box[3] for box in table_bboxes)
+    Everything outside the table ``cells`` counts, so text inside a table's outline that is in
+    no cell is kept.
+    """
 
-    body = [glyph for glyph in page.chars if not in_any_table(glyph)]
+    page_rtl = pdf_rtl.is_rtl_page(page.chars)
+    body = [glyph for glyph in page.chars if not any(_inside(glyph, box) for box in cells)]
     upright = [glyph for glyph in body if glyph["upright"]]
     lines = [
-        (column, line, pdf_rtl.line_text(line))
+        (column, line, pdf_rtl.line_text(line, page_rtl=page_rtl))
         for column, line in pdf_rtl.ordered_lines(upright, float(page.width) / 2.0)
     ]
     # Rotated text is read as on any other page.
@@ -272,15 +276,13 @@ def _table_rows(table: Any) -> list[list[str | None]]:
     """Read a table's cells, with right-to-left cells in reading order."""
 
     rows: list[list[str | None]] = table.extract()
+    page_rtl = pdf_rtl.is_rtl_page(table.page.chars)
     for row, texts in zip(table.rows, rows, strict=True):
         for index, box in enumerate(row.cells):
             if box is None or not pdf_rtl.has_rtl(texts[index] or ""):
                 continue
             texts[index] = pdf_rtl.block_text(
-                glyph
-                for glyph in table.page.chars
-                if box[0] <= (glyph["x0"] + glyph["x1"]) / 2 < box[2]
-                and box[1] <= (glyph["top"] + glyph["bottom"]) / 2 < box[3]
+                (glyph for glyph in table.page.chars if _inside(glyph, box)), page_rtl=page_rtl
             )
     return rows
 
@@ -422,9 +424,13 @@ def normalize_pdf(
                 tables.extend(page_tables)
 
                 # Extract layout-ordered body segments
-                layout_segs = _extract_layout_page_segments(
-                    plumber_page, page_idx, page_table_bboxes
-                )
+                if pdf_rtl.page_has_rtl(plumber_page):
+                    cells = [cell for table in found_tables for cell in table.cells]
+                    layout_segs = _extract_rtl_page_segments(plumber_page, page_idx, cells)
+                else:
+                    layout_segs = _extract_layout_page_segments(
+                        plumber_page, page_idx, page_table_bboxes
+                    )
                 if layout_segs:
                     segments.extend(layout_segs)
                 else:

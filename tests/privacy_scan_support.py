@@ -31,11 +31,11 @@ def tracked_files(repo_root: Path) -> list[Path]:
 def files_containing(repo_root: Path, needle: str, *, exclude: Path | None = None) -> list[Path]:
     """Tracked, non-binary files whose text contains ``needle`` verbatim.
 
-    A match right after ``<`` is an XML closing tag, not a path. The administrator's home
-    folder has the same name as a common XML element, so its closing tag counted as a leak.
+    A complete XML closing tag is not a path. The administrator's home folder has the same
+    name as a common XML element, so its closing tag counted as a leak.
     """
 
-    pattern = re.compile("(?<!<)" + re.escape(needle))
+    pattern = re.compile(f"(?!(?<=<){re.escape(needle)}>){re.escape(needle)}")
     hits: list[Path] = []
     for path in tracked_files(repo_root):
         if path == exclude or path.suffix in BINARY_SUFFIXES or not path.is_file():

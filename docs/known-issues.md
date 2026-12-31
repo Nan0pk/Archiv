@@ -776,8 +776,9 @@ here, so **the repair has not been measured on it**.
 
 **What you need to do.**
 - PDFs already in a library keep their old text. Run `archiv add --rebuild-derived` on their
-  folder again, or `archiv rebuild-derived` with one document's identifier. Citations saved from
-  the old text of such a PDF then no longer validate, and have to be made again.
+  folder again. For a single document, run `archiv rebuild-derived` with its identifier and then
+  `archiv rebuild-search-index`; without the second step it still cannot be found. Citations
+  saved from the old text of such a PDF then no longer validate, and have to be made again.
 - The Fedora installer does not install the `pdf` add-on. Without it, `pypdf` reads the page:
   display shapes are now replaced there too, but words can be split, joined or misplaced, and
   numbers moved. On the same files 0.00 to 0.89 of the words were right, worst for Nastaliq.
@@ -788,6 +789,14 @@ here, so **the repair has not been measured on it**.
 - Some programs name a letter's look-alike: `ی` (Persian) for `ي` (Arabic), or `ھ` for `ه`. The
   stored word then has that letter, and a search for the other spelling does not find it.
 - The invisible joiner in Persian words such as `کتاب‌ها` is not drawn, so a blank is stored.
+- A number with hyphens or a plus sign (a date, a phone number, a range) is stored the way the
+  page shows it. In right-to-left text some programs print `12-05-2024` as `2024-05-12`; that is
+  then what is stored. Numbers with only blanks between them are read from right to left, and a
+  sign such as `%` or `$` can end up on the other side of its number.
+- A line with both English and right-to-left words has no certain order. Archiv goes by the
+  page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
+- Three or more rows of labels and values without lines around them look like two columns, so
+  all the labels are read first and then all the values. English pages have the same fault.
 - A vowel mark placed exactly between two letters may be given to the wrong one of them.
 - Slanted or sideways right-to-left text is still stored backwards.
 
@@ -796,8 +805,9 @@ here, so **the repair has not been measured on it**.
 With the `pdf` add-on, a page whose text stands on both sides of the middle, with no long word
 across it, is read as two columns. A short word printed over the middle was in neither column and
 was left out, in any language, without a word about it. It now goes to the side that holds its
-centre. In Mozilla's pdf.js test collection this brings back 914 words in 85 of 1,136 PDFs; no word
-was lost, and apart from the right-to-left files nothing else changed. PDFs already added need the
+centre. In Mozilla's pdf.js test collection of 1,136 PDFs this brings back 989 words in 86 of
+them; no word was lost, 1,005 are unchanged, 17 are the right-to-left files above, and 28 cannot be
+read by the old or the new version. PDFs already added need the
 same rebuild as above to get their missing words.
 
 ## Typer 0.29 broke the desktop window's command forms (fixed)

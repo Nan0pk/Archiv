@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import chain, groupby, pairwise
+from itertools import chain, groupby, pairwise, takewhile
 from typing import Any
 
 try:
@@ -34,13 +35,17 @@ except ImportError:  # pragma: no cover - pdfplumber is an optional extra
 
 Glyph = dict[str, Any]
 
-# The gap, in points, at which pdfplumber starts a new word. The same value is used here when
-# a line draws no blanks. When it does, only a gap of half a letter size counts as one more:
-# Nastaliq spreads the letters of a word further apart than three points.
+# The gap, in points, at which pdfplumber starts a new word. The same value is used here. In
+# large print the letters of a Nastaliq word stand further apart, so between right-to-left
+# letters the gap must also be this share of the letter size.
 WORD_GAP = 3.0
+WORD_GAP_SHARE = 0.15
 # A new line starts when the baseline moves by more than this share of the smaller letter size.
 # Letters of one Nastaliq word step down, so each letter is compared with the one before it.
 LINE_STEP = 0.35
+# A line has at most a few letters per word that stand high above it. The limit also keeps the
+# time short on a page made to be slow.
+MOST_RAISED_LETTERS = 60
 _UNMAPPED = re.compile(r"\(cid:\d+\)|\x00")
 # Invisible marks that only steer display. The joiner U+200C is kept: Persian spelling uses it.
 _DIRECTION_MARKS = re.compile("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -179,36 +184,54 @@ def _letters(glyphs: Iterable[Glyph]) -> list[_Mark]:
         only_accents = all(unicodedata.category(character) == "Mn" for character in text)
         (accents if only_accents else marks).append(mark)
     letters = [mark for mark in marks if mark.kind != "S"]
-    for accent in accents:
-        if letters:
-            middle = (accent.x0 + accent.x1) / 2
-            # An accent belongs to the letter it is drawn over, and is typed after it.
-            # Exactly between two letters, that is the one on the right: a right-to-left letter
-            # ends at its left edge, where the accent is drawn next.
-            carriers = [mark for mark in letters if mark.kind == "R"] or letters
-            min(
-                carriers,
-                key=lambda mark: (max(mark.x0 - middle, middle - mark.x1, 0.0), -mark.x0),
-            ).text += accent.text
-    gap = WORD_GAP
-    if len(letters) < len(marks):
-        gap = max(gap, 0.5 * max(float(glyph["size"]) for glyph in ordered))
+    for right_to_left in (True, False):
+        group = [accent for accent in accents if _is_rtl_accent(accent.text) is right_to_left]
+        carriers = [mark for mark in letters if (mark.kind == "R") is right_to_left] or letters
+        _attach_accents(group, carriers)
+
+    share = WORD_GAP_SHARE * max((float(glyph["size"]) for glyph in ordered), default=0.0)
     result: list[_Mark] = []
     end = float("-inf")
     for mark in marks:
-        if mark.kind != "S" and result and result[-1].kind != "S" and mark.x0 - end > gap:
-            result.append(_Mark(" ", end, mark.x0, "S"))
+        if mark.kind != "S" and result and result[-1].kind != "S":
+            both_rtl = mark.kind == result[-1].kind == "R"
+            if mark.x0 - end > (max(WORD_GAP, share) if both_rtl else WORD_GAP):
+                result.append(_Mark(" ", end, mark.x0, "S"))
         result.append(mark)
         if mark.kind != "S":
             end = max(end, mark.x1)
     return result
 
 
+def _is_rtl_accent(text: str) -> bool:
+    return "\u0591" <= text[0] <= "\u08ff" or text[0] == "\ufb1e"
+
+
+def _attach_accents(accents: list[_Mark], carriers: list[_Mark]) -> None:
+    """Add each accent to the letter it is drawn over; it is typed after that letter.
+
+    Exactly between two letters, that is the one on the right: a right-to-left letter ends at
+    its left edge, where the accent is drawn next.
+    """
+
+    starts = [mark.x0 for mark in carriers]
+    for accent in accents:
+        middle = (accent.x0 + accent.x1) / 2
+        place = bisect_right(starts, middle)
+        # Letters are sorted by position, so only the neighbours can be the nearest.
+        near = carriers[max(0, place - 4) : place + 4]
+        if near:
+            min(
+                near,
+                key=lambda mark: (max(mark.x0 - middle, middle - mark.x1, 0.0), -mark.x0),
+            ).text += accent.text
+
+
 def _is_arabic(text: str) -> bool:
     return any(unicodedata.bidirectional(character) == "AL" for character in text)
 
 
-def _number_units(marks: list[_Mark], after_arabic: bool) -> list[list[_Mark]]:
+def _number_units(marks: list[_Mark], after_arabic: bool, starts_line: bool) -> list[list[_Mark]]:
     """Split marks that hold digits but no letters into numbers and single other marks."""
 
     units: list[list[_Mark]] = []
@@ -224,9 +247,15 @@ def _number_units(marks: list[_Mark], after_arabic: bool) -> list[list[_Mark]]:
                 group = unicodedata.bidirectional(other.text[0])
                 outer = index - 2 if previous is other else index + 1
                 between = 0 <= outer < len(marks) and marks[outer].kind == "N"
-                joined = (group == "CS" and between) or (
-                    not after_arabic and (group == "ET" or (group == "ES" and between))
-                )
+                joined = (group == "CS" and between) or (group == "ET" and not after_arabic)
+                # A number with hyphens or a plus sign is kept as printed. Whether it was typed
+                # that way round cannot be told, and a citation must show what the page shows.
+                if group == "ES":
+                    signed = any(m.text in {"-", "+"} for m in units[-1]) and len(units[-1]) > 1
+                    # "5- " at the start of a line is a list number, not minus five.
+                    rest_is_number = all(m.kind in {"N", "S"} for m in marks[index:])
+                    item = starts_line and other.text == "-" and rest_is_number
+                    joined = between or signed or (previous is other and not item)
         if joined:
             units[-1].append(mark)
         else:
@@ -252,7 +281,13 @@ def _reversed_text(marks: list[_Mark]) -> str:
         if not inner:
             units.extend([mark] for mark in part)
         elif not any(mark.kind == "L" for mark in part):
-            units.extend(_number_units(part, stop < len(marks) and _is_arabic(marks[stop].text)))
+            units.extend(
+                _number_units(
+                    part,
+                    after_arabic=stop < len(marks) and _is_arabic(marks[stop].text),
+                    starts_line=stop == len(marks),
+                )
+            )
         else:
             first, last = inner[0], inner[-1]
             units.extend([mark] for mark in part[:first])
@@ -286,18 +321,47 @@ def _brackets_pair(text: str) -> bool:
     return not stack
 
 
-def _mostly_rtl(marks: list[_Mark]) -> bool:
+def _reads_rtl(marks: list[_Mark], page_rtl: bool) -> bool:
+    """Whether a line starts at its right end.
+
+    A line with both kinds of words goes by the majority, with two exceptions. A Latin label
+    with its colon on the right ("Owner:") starts a left-to-right line, as a right-to-left line
+    puts that colon on the left. And on a left-to-right page a line that has a Latin word at
+    its left end starts there, unless nearly all of it is right-to-left.
+    """
+
     words = "".join(mark.text for mark in marks).split()
     rtl = sum(has_rtl(word) for word in words)
     latin = sum(_kind(word) == "L" for word in words)
-    return rtl > 0 and rtl >= latin
+    if not rtl or not latin:
+        return rtl > 0
+    starts_latin = _kind(words[0][0]) == "L"
+    if starts_latin and _ends_with_colon(words):
+        return False
+    if starts_latin and not page_rtl and rtl <= 4 * latin:
+        return False
+    return rtl >= latin
 
 
-def line_text(glyphs: Iterable[Glyph]) -> str:
+def _ends_with_colon(words: list[str]) -> bool:
+    """Whether the Latin words at the left end of a line finish with a colon."""
+
+    label = list(takewhile(lambda word: not has_rtl(word), words))
+    return label[-1].endswith(":")
+
+
+def is_rtl_page(glyphs: Iterable[Glyph]) -> bool:
+    """Whether a page has at least as many right-to-left letters as others."""
+
+    kinds = [_kind(text) for glyph in glyphs if (text := str(glyph["text"] or ""))]
+    return kinds.count("R") >= kinds.count("L")
+
+
+def line_text(glyphs: Iterable[Glyph], *, page_rtl: bool = True) -> str:
     """Give the text of one printed line in the order in which it is read."""
 
     marks = _letters(glyphs)
-    if _mostly_rtl(marks):
+    if _reads_rtl(marks, page_rtl):
         text = _reversed_text(marks)
     else:
         # A left-to-right line: only the stretches between right-to-left letters turn round.
@@ -334,7 +398,8 @@ def _rejoin_raised_letters(lines: list[list[Glyph]]) -> list[list[Glyph]]:
         )
         few, many = sorted((above, line), key=len)
         if (
-            largest <= 1.25 * size
+            len(few) <= MOST_RAISED_LETTERS
+            and largest <= 1.25 * size
             and drop < 0.8 * size
             and has_rtl("".join(str(glyph["text"] or "") for glyph in few))
             and all(_touches_beside(glyph, many, 0.2 * size) for glyph in few)
@@ -393,10 +458,10 @@ def group_lines(glyphs: Iterable[Glyph]) -> list[list[Glyph]]:
     return lines
 
 
-def block_text(glyphs: Iterable[Glyph]) -> str:
+def block_text(glyphs: Iterable[Glyph], *, page_rtl: bool = True) -> str:
     """Give the text of a table cell, one printed line per line."""
 
-    lines = (line_text(line) for line in group_lines(glyphs))
+    lines = (line_text(line, page_rtl=page_rtl) for line in group_lines(glyphs))
     return "\n".join(line for line in lines if line)
 
 
@@ -421,9 +486,7 @@ def ordered_lines(glyphs: list[Glyph], middle: float) -> list[tuple[int | None, 
         if across or min(len(left), len(right)) < 3:
             result.extend((None, line) for line in block)
             continue
-        words = " ".join(line_text(line) for line in block).split()
-        mostly_rtl = 2 * sum(has_rtl(word) for word in words) >= len(words)
-        columns = (right, left) if mostly_rtl else (left, right)
+        columns = (right, left) if is_rtl_page(chain.from_iterable(block)) else (left, right)
         for number, column in enumerate(columns, 1):
             ordered = group_lines(chain.from_iterable(column))
             result.extend((number, line) for line in ordered)

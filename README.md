@@ -226,8 +226,9 @@ The full list is in [known issues](docs/known-issues.md).
   ([field notes](docs/field-notes-2026-08-24-real-world-corpus-retest.md)). The "Check These
   First" list catches only some mistakes.
 - **The installer leaves out the `pdf` add-on, and Urdu, Arabic, Persian and Hebrew PDFs need
-  it.** With it, their text is stored the way it is read and typed. Without it, words come out
-  broken or out of order, worst in Nastaliq Urdu. It also gives better layout and tables.
+  it.** With it, their words are stored the way they are read and typed; hyphenated numbers are
+  stored as printed. Without it, words come out broken or out of order, worst in Nastaliq Urdu.
+  The add-on also gives better layout and tables.
 - **PDFs added before version 0.1.0a8 keep their old text** until you rebuild them
   ([how, and what it changes](docs/known-issues.md)).
 - **Some formats are only partly read.** See the 🟡 rows above.
