@@ -32,7 +32,7 @@ from archiv.contracts import (
 from archiv.cost_control import SpendLedgerUnreadableError, load_ledger, load_spend_policy
 from archiv.evaluation_config import ENV_OVERRIDE as EVALUATION_ENV_OVERRIDE
 from archiv.grounding import AskEvidenceUnwritableError, run_grounded_ask
-from archiv.images.index import update_image_index
+from archiv.images.index import image_object_digests, update_image_index
 from archiv.ingestion import (
     PreparedCandidate,
     commit_candidate,
@@ -52,7 +52,7 @@ from archiv.search import (
     search_documents,
     update_search_index,
 )
-from archiv.search.index import search_index_path
+from archiv.search.index import search_index_path, with_contained
 from archiv.search.schema import connect_index
 from archiv.storage.database import ArchivDatabase
 from archiv.storage.integrity import inspect_home
@@ -411,7 +411,9 @@ def _add_sources(
             if full_index
             else update_search_index([r.object_sha256 for r in results], home=home)
         )
-        image_digests = [r.object_sha256 for r in results if r.media_type.startswith("image/")]
+        layout = ArchivLayout.resolve(home)
+        added = with_contained(layout, [r.object_sha256 for r in results])
+        image_digests = sorted(set(added) & set(image_object_digests(layout)))
         if image_digests or full_index:
             update_image_index(image_digests or None, home=home, full=full_index)
         # The entity graph is not rebuilt here: it is rebuilt, if the documents changed, the

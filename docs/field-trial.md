@@ -29,6 +29,17 @@ The same command then runs a second set, `benchmarks/field_trial/everyday.json`:
 - questions for which every needed document was picked, next to the average for picking the same number of documents at random (worked out exactly);
 - needed facts present in the text sent to the model.
 
+Measured on 31 December 2026, before and after each match was sent with what surrounds it:
+
+| | Before | After | Documents picked at random |
+|---|---|---|---|
+| Everyday set: questions with every needed document picked | 19 of 21 | 19 of 21 | 2.2 of 21 on average |
+| Everyday set: needed facts in the text sent | 7 of 23 | 20 of 23 | not measured |
+| First set: needed facts in the text sent | 22 of 37 | 36 of 37 | not measured |
+
+The two questions whose document was not picked ask about a "dentist" and a "water supply",
+while the documents use other words. Search is literal: it finds the words that are there.
+
 No minimum score is required. The set is small and was written by an AI agent that had read the retrieval code, so it is not an independent test. Its three unanswerable questions count in neither figure: nothing here measures whether Archiv says "I don't know".
 
 ### Retrieval, citation, and answer evidence

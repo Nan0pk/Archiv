@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import tarfile
 import zipfile
 from pathlib import Path
@@ -11,11 +12,13 @@ from typing import Any
 
 import pytest
 from docx import Document
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from typer.testing import CliRunner
 
 from archiv.cli import app
+from archiv.images.index import image_index_path
 from archiv.ingestion import ingest_file
 from archiv.ingestion.limits import LimitExceededError
 from archiv.search import count_matches, search_documents
@@ -218,6 +221,22 @@ def test_a_folder_shows_the_zip_it_holds(tmp_path: Path) -> None:
     added = _run("add", folder, "--home", tmp_path / "home")
 
     assert "  papers.zip/data.xyz: " in added.stdout
+
+
+def test_a_picture_inside_a_zip_reaches_an_existing_picture_index(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    pictures: dict[str, bytes] = {}
+    for name in ("first.png", "second.png"):
+        buffer = io.BytesIO()
+        Image.new("RGB", (32, 32), "red" if name == "first.png" else "blue").save(buffer, "PNG")
+        pictures[name] = buffer.getvalue()
+    _run("add", _write(tmp_path / "first.png", pictures["first.png"]), "--home", home)
+    papers = _write(tmp_path / "papers.zip", _zip_bytes({"second.png": pictures["second.png"]}))
+    _run("add", papers, "--home", home)
+
+    with sqlite3.connect(image_index_path(ArchivLayout.resolve(home))) as connection:
+        names = {row[0] for row in connection.execute("SELECT source_name FROM image_embeddings")}
+    assert names == {"first.png", "second.png"}
 
 
 def test_a_safety_limit_still_refuses_the_whole_zip(tmp_path: Path) -> None:

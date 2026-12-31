@@ -157,7 +157,7 @@ def rebuild_search_index(*, home: Path | None = None) -> SearchIndexBuild:
     )
 
 
-def _with_contained(layout: ArchivLayout, digests: Iterable[str]) -> list[str]:
+def with_contained(layout: ArchivLayout, digests: Iterable[str]) -> list[str]:
     """The digests, plus everything added from inside them (ZIP members, PDF attachments)."""
 
     found = set(str(digest) for digest in digests)
@@ -210,7 +210,7 @@ def update_search_index(
                 return rebuild_search_index(home=home)
 
             if new_digests is not None:
-                candidate_digests = _with_contained(layout, new_digests)
+                candidate_digests = with_contained(layout, new_digests)
             else:
                 with sqlite3.connect(layout.database) as source_connection:
                     source_connection.row_factory = sqlite3.Row

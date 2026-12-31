@@ -99,6 +99,9 @@
   first.
 - Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
   instead of naming the maintainers' test console.
+- `archiv restore` says that a backup is damaged, instead of showing a crash report.
+- Pictures inside a ZIP, tar or PDF now reach an existing picture index. Before, similar-picture
+  search missed them until the index was rebuilt.
 
 ### Search
 
