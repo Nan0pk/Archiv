@@ -66,9 +66,13 @@ def _cell_of(result: SearchResult) -> CellPosition | None:
 
 
 def _sent_bytes(result: SearchResult) -> int:
-    """About how much a passage adds to the question, with the label printed beside it."""
+    """About how much a passage adds to the question, with the label printed beside it.
 
-    return len(result.text.encode("utf-8")) + (16 if _cell_of(result) else 40)
+    A label such as ``B [CIT-12] |`` is short, but takes a model about ten tokens, as many
+    as 40 letters of ordinary text.
+    """
+
+    return len(result.text.encode("utf-8")) + 40
 
 
 def _cells_around(
