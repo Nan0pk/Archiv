@@ -22,6 +22,7 @@ from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import chain, groupby, pairwise, takewhile
+from operator import itemgetter
 from statistics import median
 from typing import Any
 
@@ -35,6 +36,8 @@ except ImportError:  # pragma: no cover - pdfplumber is an optional extra
     PDFPageAggregatorWithMarkedContent = object
 
 Glyph = dict[str, Any]
+# One side of a printed row: how wide its words are, not counting numbers, and its text.
+Side = tuple[float, str]
 
 # The gap, in points, at which pdfplumber starts a new word. The same value is used here. In
 # large print the letters of a Nastaliq word stand further apart, so between right-to-left
@@ -48,8 +51,8 @@ LINE_STEP = 0.35
 # time short on a page made to be slow.
 MOST_RAISED_LETTERS = 60
 # The share of the page's width that the words of a line fill, not counting numbers. A column
-# holds running text, so half of its lines or more fill COLUMN_TEXT. A row whose one side fills
-# less than AMOUNT and the other less than LABEL is a label with its amount, and stays whole.
+# holds running text, so half of its lines or more fill COLUMN_TEXT. In a row with a label and its
+# amount, one side fills less than AMOUNT and the other less than LABEL.
 COLUMN_TEXT = 0.15
 AMOUNT = 0.1
 LABEL = 0.3
@@ -78,10 +81,40 @@ def is_column(widths: list[float], page_width: float, lines: int) -> bool:
     return len(widths) >= lines and median(widths) >= COLUMN_TEXT * page_width
 
 
-def is_label_row(left: float, right: float, page_width: float) -> bool:
-    """Whether a row with words this wide on its two sides is a label with its amount."""
+def label_rows(rows: list[tuple[Side, Side] | None], page_width: float) -> list[bool]:
+    """Which rows, given as label side and amount side, are a label with its amount.
 
-    return min(left, right) < AMOUNT * page_width and max(left, right) < LABEL * page_width
+    Such a row has to stay whole.
+
+    The short last line of a paragraph beside another column looks much the same. So the amount
+    must be digits for two fifths or more, in half of a run of at least two such rows, or in a row
+    that is short on both sides.
+    ``None`` stands for a line without two sides.
+    """
+
+    def amount(row: tuple[Side, Side]) -> bool:
+        printed = "".join(row[1][1].split())
+        return 5 * sum(map(str.isdigit, printed)) >= 2 * len(printed) > 0
+
+    def like(row: tuple[Side, Side] | None) -> bool:
+        if row is None:
+            return False
+        (label, _), (value, _) = row
+        return value < AMOUNT * page_width and label < LABEL * page_width
+
+    result: list[bool] = []
+    for alike, group in groupby(rows, key=like):
+        run = list(group)
+        candidates = [row for row in run if alike and row is not None]
+        if not candidates:
+            result.extend([False] * len(run))
+        elif len(run) > 1 and 2 * sum(map(amount, candidates)) >= len(run):
+            result.extend([True] * len(run))
+        else:
+            result.extend(
+                amount(row) and row[0][0] < COLUMN_TEXT * page_width for row in candidates
+            )
+    return result
 
 
 def _plain_letter(match: re.Match[str]) -> str:
@@ -503,15 +536,22 @@ def ordered_lines(glyphs: list[Glyph], middle: float) -> list[tuple[int | None, 
 
     width = 2 * middle
 
-    def whole(line: list[Glyph]) -> bool:
-        sides = _sides(line, middle)
-        return sides is None or (
-            all(sides) and is_label_row(_text_width(sides[0]), _text_width(sides[1]), width)
-        )
+    lines = group_lines(glyphs)
+    halves = [_sides(line, middle) for line in lines]
+    # The amount follows its label: on the left of a right-to-left page.
+    label, value = (1, 0) if is_rtl_page(glyphs) else (0, 1)
+    amounts = label_rows(
+        [
+            (_side(half[label]), _side(half[value])) if half is not None and all(half) else None
+            for half in halves
+        ],
+        width,
+    )
+    whole = [half is None or amount for half, amount in zip(halves, amounts, strict=True)]
 
     result: list[tuple[int | None, list[Glyph]]] = []
-    for across, group in groupby(group_lines(glyphs), key=whole):
-        block = list(group)
+    for across, group in groupby(zip(whole, lines, strict=True), key=itemgetter(0)):
+        block = [line for _, line in group]
         sides = [side for line in block if (side := _sides(line, middle)) is not None]
         left = [line for line, _ in sides if line]
         right = [line for _, line in sides if line]
@@ -533,6 +573,10 @@ def _text_width(line: list[Glyph]) -> float:
         for glyph in line
         if has_letter(str(glyph["text"] or ""))
     )
+
+
+def _side(line: list[Glyph]) -> Side:
+    return _text_width(line), "".join(str(glyph["text"] or "") for glyph in line)
 
 
 def _sides(line: list[Glyph], middle: float) -> tuple[list[Glyph], list[Glyph]] | None:

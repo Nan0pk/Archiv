@@ -825,14 +825,22 @@ before then have PDFs stored this way until the rebuild described above.
   there. If not, or if the add-on fails on it, it is stored whole, as without the add-on. The
   stored document lists such pages under `pages_read_without_layout`.
 
-**Measured** on 121 files with enough text from Mozilla's public pdf.js collection, against
-Poppler's `pdftotext`: 0.72 of its three-word runs are found with the add-on and 0.70 without; of
-its words, 0.87 with and without. By file, 14 are better, 9 worse and the rest about the same.
+**Measured** on Mozilla's public pdf.js collection, against Poppler's `pdftotext`. Counted were the
+pages on which it gives 30 or more different three-word runs, and copies of one paper were
+counted once: 121 files. Averaged by page and then by file, 0.72 of its
+three-word runs are found with the add-on and 0.70 without; of its words, 0.87 with and without.
+On the runs, 14 files are better by more than 0.05, 9 worse by more than 0.05, and 98 in between.
 Every file of the 1,136 that is read without the add-on is read with it.
 
 **What is still not right**
-- A label row is known by its short words. A long label, or a value of several words, on rows that
-  look like two columns can still be stored apart.
+- A row with a label and its amount is known by a short label and an amount that is mostly digits,
+  beside another such row or with a very short label. Directly below two columns of text, with no
+  full-width line between, a single row with a longer label, or a value in words, can still be
+  stored apart. In two columns of text, a paragraph whose last line is only a number can still be
+  joined to the line beside it.
+- The 95% check trusts `pypdf`. Where `pypdf` itself reads a page badly, the page is stored whole
+  although line by line would be better. A heading with spaced-out letters can have the same effect;
+  its page is then cited as a whole.
 - In a book's index, or beside a chart, short lines of two columns can be stored as one line.
 - Line numbers printed in the margin are stored as part of the line.
 - Print made bold by drawing it twice gives doubled letters on a page with right-to-left text.

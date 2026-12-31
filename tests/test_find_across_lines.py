@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 from typer.testing import CliRunner
 
@@ -277,3 +278,58 @@ def test_a_page_that_loses_words_line_by_line_is_stored_whole(
         ({"page": 1}, "Security deposit\nMonthly rent")
     ]
     assert document.metadata["pages_read_without_layout"] == [1]
+
+
+@pytest.mark.parametrize("margin", [54, 72, 90])
+def test_the_end_of_a_paragraph_is_not_joined_to_the_other_column(
+    tmp_path: Path, margin: int
+) -> None:
+    """A short last line beside the other column looks like a label with its amount."""
+
+    width = (612 - 2 * margin - 18) / 2
+    text = (
+        "The tenant is to keep the flat in good order and is to tell the owner in ten days of "
+        "anything that is broken, so that it can be put right before it gets worse in {}."
+    )
+    columns: list[list[str]] = [[], []]
+    for column, lines in enumerate(columns):
+        for paragraph in range(6):
+            words = "in the year or so " * ((paragraph + column) % 3) + text.format(2024)
+            line = ""
+            for word in words.split():
+                if stringWidth(f"{line} {word}", "Helvetica", 10) > width:
+                    lines.append(line)
+                    line = ""
+                line = f"{line} {word}".strip()
+            lines.append(line)
+    path = tmp_path / "paper.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.setFont("Helvetica", 10)
+    for column, lines in enumerate(columns):
+        for row, line in enumerate(lines):
+            page.drawString(margin + column * (width + 18), 720 - 12 * row, line)
+    page.save()
+
+    segments = normalize_pdf(
+        path, "0" * 64, source_name=path.name, media_type="application/pdf"
+    ).segments
+
+    assert [segment.text for segment in segments] == columns[0] + columns[1]
+
+
+def test_one_amount_below_two_columns_stays_beside_its_label(tmp_path: Path) -> None:
+    path = tmp_path / "invoice.pdf"
+    page = canvas.Canvas(str(path), pagesize=(612, 792))
+    page.setFont("Helvetica", 10)
+    for row in range(4):
+        page.drawString(72, 734 - 14 * row, f"House {row} on the long street of the owner")
+        page.drawString(330, 734 - 14 * row, f"House {row} on the short road of the tenant")
+    page.drawString(72, 660, "Total to pay")
+    page.drawRightString(540, 660, "Rs. 90,000")
+    page.save()
+
+    segments = normalize_pdf(
+        path, "0" * 64, source_name=path.name, media_type="application/pdf"
+    ).segments
+
+    assert segments[-1].text == "Total to pay Rs. 90,000"

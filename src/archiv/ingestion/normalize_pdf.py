@@ -7,6 +7,7 @@ import contextlib
 import re
 import unicodedata
 from itertools import groupby, pairwise
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -180,6 +181,10 @@ def _text_width(words: list[dict[str, Any]]) -> float:
     return sum(float(w["x1"]) - float(w["x0"]) for w in words if pdf_rtl.has_letter(str(w["text"])))
 
 
+def _side(words: list[dict[str, Any]]) -> pdf_rtl.Side:
+    return _text_width(words), " ".join(str(w["text"]) for w in words)
+
+
 def _column_groups(
     words: list[dict[str, Any]], page_width: float
 ) -> list[tuple[int | None, list[dict[str, Any]]]]:
@@ -199,17 +204,19 @@ def _column_groups(
             [w for w in line if float(w["x0"]) >= gap + COLUMN_GAP / 2],
         )
 
-    def whole(line: list[dict[str, Any]]) -> bool:
-        left, right = sides(line)
-        return len(left) + len(right) < len(line) or bool(
-            left
-            and right
-            and pdf_rtl.is_label_row(_text_width(left), _text_width(right), page_width)
-        )
+    halves = [sides(line) for line in lines]
+    amounts = pdf_rtl.label_rows(
+        [(_side(left), _side(right)) if left and right else None for left, right in halves],
+        page_width,
+    )
+    whole = [
+        amount or len(left) + len(right) < len(line)
+        for amount, (left, right), line in zip(amounts, halves, lines, strict=True)
+    ]
 
     groups: list[tuple[int | None, list[dict[str, Any]]]] = []
-    for across, block in groupby(lines, key=whole):
-        printed = list(block)
+    for across, block in groupby(zip(whole, lines, strict=True), key=itemgetter(0)):
+        printed = [line for _, line in block]
         columns = [
             [side for side in column if side] for column in zip(*map(sides, printed), strict=True)
         ]
