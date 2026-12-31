@@ -11,12 +11,14 @@ from pypdf import PdfReader
 from pypdf.errors import FileNotDecryptedError
 
 from archiv.contracts import NormalizedDocument, NormalizedSegment, NormalizedTable
+from archiv.ingestion import pdf_rtl
 from archiv.ingestion.limits import check_native_pages
 
 try:
     import pdfplumber
+    from pdfplumber.utils.text import extract_words
 except ImportError:  # pragma: no cover
-    pdfplumber = None
+    pdfplumber = extract_words = None
 
 
 def _extract_outlines(
@@ -150,6 +152,8 @@ def _extract_layout_page_segments(
     page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
 ) -> list[NormalizedSegment]:
     """Extract layout-aware text lines with bounding boxes and column sorting."""
+    if pdf_rtl.page_has_rtl(page):
+        return _extract_rtl_page_segments(page, page_idx, table_bboxes)
     words = page.extract_words()
     if not words:
         return []
@@ -179,8 +183,9 @@ def _extract_layout_page_segments(
 
     if has_left and has_right and not crosses_gutter:
         column_groups = [
-            [w for w in body_words if float(w["x1"]) <= mid],
-            [w for w in body_words if float(w["x0"]) > mid],
+            # By its middle, so that a word printed across the middle of the page is kept.
+            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 <= mid],
+            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 > mid],
         ]
     else:
         column_groups = [body_words]
@@ -209,6 +214,75 @@ def _extract_layout_page_segments(
             line_counter += 1
 
     return segments
+
+
+def _extract_rtl_page_segments(
+    page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
+) -> list[NormalizedSegment]:
+    """Extract the lines of a page that holds right-to-left text, in reading order."""
+
+    def in_any_table(glyph: dict[str, Any]) -> bool:
+        across = (float(glyph["x0"]) + float(glyph["x1"])) / 2
+        down = (float(glyph["top"]) + float(glyph["bottom"])) / 2
+        return any(box[0] <= across < box[2] and box[1] <= down < box[3] for box in table_bboxes)
+
+    body = [glyph for glyph in page.chars if not in_any_table(glyph)]
+    upright = [glyph for glyph in body if glyph["upright"]]
+    lines = [
+        (column, line, pdf_rtl.line_text(line))
+        for column, line in pdf_rtl.ordered_lines(upright, float(page.width) / 2.0)
+    ]
+    # Rotated text is read as on any other page.
+    rotated = [glyph for glyph in body if not glyph["upright"]]
+    if rotated and extract_words is not None:
+        lines.extend(
+            (None, line, " ".join(str(word["text"]) for word in line))
+            for line in _cluster_words_into_lines(extract_words(rotated))
+        )
+
+    segments: list[NormalizedSegment] = []
+    for column, line, text in lines:
+        if not text:
+            continue
+        drawn = [glyph for glyph in line if not str(glyph["text"] or "").isspace()]
+        locator: dict[str, object] = {
+            "page": page_idx,
+            "bbox": [
+                round(min(float(glyph["x0"]) for glyph in drawn), 2),
+                round(min(float(glyph["top"]) for glyph in drawn), 2),
+                round(max(float(glyph["x1"]) for glyph in drawn), 2),
+                round(max(float(glyph["bottom"]) for glyph in drawn), 2),
+            ],
+            "line": len(segments) + 1,
+        }
+        if column is not None:
+            locator["column"] = column
+        segments.append(NormalizedSegment(locator=locator, text=text))
+    return segments
+
+
+def _page_text(page: Any) -> str:
+    """Read a page with pypdf, for a page where nothing better is available."""
+
+    text = (page.extract_text() or "").strip()
+    return pdf_rtl.fold_shapes(text) if pdf_rtl.has_rtl(text) else text
+
+
+def _table_rows(table: Any) -> list[list[str | None]]:
+    """Read a table's cells, with right-to-left cells in reading order."""
+
+    rows: list[list[str | None]] = table.extract()
+    for row, texts in zip(table.rows, rows, strict=True):
+        for index, box in enumerate(row.cells):
+            if box is None or not pdf_rtl.has_rtl(texts[index] or ""):
+                continue
+            texts[index] = pdf_rtl.block_text(
+                glyph
+                for glyph in table.page.chars
+                if box[0] <= (glyph["x0"] + glyph["x1"]) / 2 < box[2]
+                and box[1] <= (glyph["top"] + glyph["bottom"]) / 2 < box[3]
+            )
+    return rows
 
 
 def normalize_pdf(
@@ -310,11 +384,13 @@ def normalize_pdf(
             if plumber_doc is not None and page_idx - 1 < len(plumber_doc.pages):
                 plumber_page = plumber_doc.pages[page_idx - 1]
 
-                # Extract tables with cell coordinates
-                raw_tables = plumber_page.extract_tables() or []
                 with contextlib.suppress(Exception):
-                    for t_obj in plumber_page.find_tables():
-                        page_table_bboxes.append(t_obj.bbox)
+                    pdf_rtl.read_real_text(plumber_page)
+
+                # Extract tables with cell coordinates
+                found_tables = plumber_page.find_tables()
+                raw_tables = [_table_rows(table) for table in found_tables]
+                page_table_bboxes.extend(table.bbox for table in found_tables)
 
                 for t_idx, raw_tbl in enumerate(raw_tables, 1):
                     cleaned_rows: list[list[object | None]] = []
@@ -353,8 +429,10 @@ def normalize_pdf(
                     segments.extend(layout_segs)
                 else:
                     # Fallback to plain extract_text if word extraction was empty
-                    text = (pypdf_page.extract_text() or "").strip()
-                    if text:
+                    text = _page_text(pypdf_page)
+                    # A page with nothing but tables ends up here too. pypdf may give the
+                    # letters of right-to-left cells backwards, and the cells are stored already.
+                    if text and not (page_tables and pdf_rtl.has_rtl(text)):
                         segments.append(
                             NormalizedSegment(
                                 locator={"page": page_idx},
@@ -363,7 +441,7 @@ def normalize_pdf(
                         )
             else:
                 # Fallback path when pdfplumber is unavailable
-                text = (pypdf_page.extract_text() or "").strip()
+                text = _page_text(pypdf_page)
                 if text:
                     segments.append(
                         NormalizedSegment(

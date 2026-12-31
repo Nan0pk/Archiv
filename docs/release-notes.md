@@ -114,7 +114,15 @@
 
 ### PDF reading
 
-- pypdf is updated from 7.0.0 to 7.1.1. Some PDFs store bookmark titles and comments as UTF-8
+- **Urdu, Arabic, Persian and Hebrew PDFs can now be found by typing ordinary words**, with the
+  optional `pdf` add-on. Their words used to be stored backwards. PDFs already in your library
+  keep the old text until you run `archiv add --rebuild-derived` on their folder again; citations
+  saved from the old text then stop validating. The installer does not include the add-on;
+  without it, these PDFs are still read poorly. What was measured, and what is still not right:
+  `docs/known-issues.md`.
+- With the same add-on, a short word printed across the middle of a page was left out in some
+  PDFs, in any language. It is kept now. The same rebuild brings back what is missing.
+- pypdf is updated from 7.0.0 to 7.4.2. Some PDFs store bookmark titles and comments as UTF-8
   text; these now read correctly (`Café résumé`) instead of garbled (`ï»¿CafÃ© rÃ©sumÃ©`).
   Text derived from such files therefore changes after `rebuild-derived`, and saved answers
   citing it may then stop validating.
