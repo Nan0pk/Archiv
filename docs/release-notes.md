@@ -73,6 +73,11 @@
   every page, and a copy of a file already added, used to be counted although nothing was
   lost; a picture whose text reading failed used to be counted as fully searchable. `archiv
   status` still counts the old way; see `docs/known-issues.md`.
+- `archiv add` names the files it leaves out from inside a ZIP, a tar or a PDF's attachments
+  (`papers.zip/data.xyz`), with the reason. A damaged file inside no longer makes the whole
+  ZIP count as not added: the rest is added. Before, unread files were skipped without a word.
+- Files from inside a ZIP, tar or PDF added to a library that already had a search index can
+  be found straight away. Before, they were stored but not put in the index.
 - A damaged PDF no longer prints a bare library warning such as `EOF marker not found` before
   Archiv's own output.
 - Running `archiv setup` again no longer says "No documents added yet" when the library
@@ -84,6 +89,11 @@
   first.
 - Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
   instead of naming the maintainers' test console.
+
+### Search
+
+- `archiv find` says when `--limit` cut the list (`Showing 20 of 1,687 matches.`) instead of
+  `Found 20 verified match(es)`. With `--json` the same note goes to standard error.
 
 ### PDF reading
 

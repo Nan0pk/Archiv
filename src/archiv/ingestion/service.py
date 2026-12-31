@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import os
 import shutil
 import tarfile
 import tempfile
+import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from pypdf import PdfReader
 
@@ -21,6 +24,7 @@ from archiv.contracts import (
     IngestionStatus,
     NormalizedDocument,
     ProcessingEvidence,
+    SkippedMember,
 )
 from archiv.hashing import copy_and_hash, sha256_bytes, sha256_file
 from archiv.ingestion.derive import (
@@ -39,6 +43,7 @@ from archiv.ingestion.limits import (
     check_input,
 )
 from archiv.ingestion.normalizers import (
+    MalformedInputError,
     UnsupportedFormatError,
     media_type_for,
     normalize,
@@ -158,6 +163,46 @@ def _record_ingestion_failure(
                 f"{type(error).__name__}: {error}",
                 now_iso(),
             ),
+        )
+        connection.commit()
+
+
+def _add_member(
+    database: ArchivDatabase,
+    add: Callable[[], IngestionResult],
+    skipped: list[SkippedMember],
+    *,
+    parent_sha256: str,
+    name: str,
+    modified_at: str | None,
+    compression: str,
+    depth: int,
+) -> None:
+    """Add one file from inside a container, or note its name and why it was left out.
+
+    Only a kind of file Archiv does not read, or a damaged one, is left out. A safety
+    limit (LimitExceededError) is not caught here, so it still refuses the whole container.
+    """
+
+    try:
+        child = add()
+    except (UnsupportedFormatError, MalformedInputError) as error:
+        kind = "unsupported" if isinstance(error, UnsupportedFormatError) else "unreadable"
+        skipped.append(SkippedMember(name=name, kind=kind, reason=str(error)))
+        return
+
+    skipped.extend(
+        item.model_copy(update={"name": f"{name}/{item.name}"}) for item in child.skipped_members
+    )
+    with database.connect() as connection:
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO containment (
+                parent_sha256, child_sha256, internal_path,
+                member_modified_at, compression, depth
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (parent_sha256, child.object_sha256, name, modified_at, compression, depth),
         )
         connection.commit()
 
@@ -291,6 +336,7 @@ def commit_candidate(
         duplicate=duplicate,
     )
 
+    skipped_members: list[SkippedMember] = []
     try:
         for q_digest, q_processor, q_version, q_state in prepared.queue_jobs:
             enqueue_job(
@@ -324,7 +370,17 @@ def commit_candidate(
                         for member in archive.infolist():
                             if member.is_dir():
                                 continue
-                            archive.extract(member, path=temp_dir)
+                            try:
+                                archive.extract(member, path=temp_dir)
+                            except (BadZipFile, zlib.error) as error:
+                                skipped_members.append(
+                                    SkippedMember(
+                                        name=member.filename,
+                                        kind="unreadable",
+                                        reason=str(error),
+                                    )
+                                )
+                                continue
                             extracted_path = temp_dir / member.filename
                             if not extracted_path.resolve().is_relative_to(temp_dir.resolve()):
                                 raise LimitExceededError(f"unsafe member path: {member.filename!r}")
@@ -336,35 +392,23 @@ def commit_candidate(
                                     f"{member.date_time[4]:02d}:{member.date_time[5]:02d}Z"
                                 )
                             compression = "deflate" if member.compress_type == 8 else "stored"
-                            try:
-                                child_res = ingest_file(
+                            _add_member(
+                                database,
+                                functools.partial(
+                                    ingest_file,
                                     extracted_path,
                                     home=layout.root,
                                     rebuild_derived=rebuild_derived,
                                     _depth=_depth + 1,
                                     _aggregate_bytes=aggregate_bytes,
-                                )
-                            except UnsupportedFormatError:
-                                continue
-
-                            with database.connect() as connection:
-                                connection.execute(
-                                    """
-                                    INSERT OR REPLACE INTO containment (
-                                        parent_sha256, child_sha256, internal_path,
-                                        member_modified_at, compression, depth
-                                    ) VALUES (?, ?, ?, ?, ?, ?)
-                                    """,
-                                    (
-                                        digest,
-                                        child_res.object_sha256,
-                                        member.filename,
-                                        date_iso,
-                                        compression,
-                                        _depth + 1,
-                                    ),
-                                )
-                                connection.commit()
+                                ),
+                                skipped_members,
+                                parent_sha256=digest,
+                                name=member.filename,
+                                modified_at=date_iso,
+                                compression=compression,
+                                depth=_depth + 1,
+                            )
                 elif archive_format == "tar":
                     with tarfile.open(target, "r:*") as archive:
                         for member in archive:
@@ -380,35 +424,23 @@ def commit_candidate(
                                     "%Y-%m-%dT%H:%M:%SZ"
                                 )
                             compression = "tar"
-                            try:
-                                child_res = ingest_file(
+                            _add_member(
+                                database,
+                                functools.partial(
+                                    ingest_file,
                                     extracted_path,
                                     home=layout.root,
                                     rebuild_derived=rebuild_derived,
                                     _depth=_depth + 1,
                                     _aggregate_bytes=aggregate_bytes,
-                                )
-                            except UnsupportedFormatError:
-                                continue
-
-                            with database.connect() as connection:
-                                connection.execute(
-                                    """
-                                    INSERT OR REPLACE INTO containment (
-                                        parent_sha256, child_sha256, internal_path,
-                                        member_modified_at, compression, depth
-                                    ) VALUES (?, ?, ?, ?, ?, ?)
-                                    """,
-                                    (
-                                        digest,
-                                        child_res.object_sha256,
-                                        member.name,
-                                        date_iso,
-                                        compression,
-                                        _depth + 1,
-                                    ),
-                                )
-                                connection.commit()
+                                ),
+                                skipped_members,
+                                parent_sha256=digest,
+                                name=member.name,
+                                modified_at=date_iso,
+                                compression=compression,
+                                depth=_depth + 1,
+                            )
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
         elif (
@@ -442,39 +474,27 @@ def commit_candidate(
                             f"{aggregate_bytes[0]} > {MAX_EXPANDED_BYTES}"
                         )
                     extracted_path.write_bytes(raw_content)
-                    try:
-                        child_prep = prepare_candidate(
-                            extracted_path, layout, rebuild_derived=rebuild_derived
-                        )
-                        child_res = commit_candidate(
+
+                    def add_attachment(path: Path) -> IngestionResult:
+                        return commit_candidate(
                             database,
                             layout,
-                            child_prep,
+                            prepare_candidate(path, layout, rebuild_derived=rebuild_derived),
                             rebuild_derived=rebuild_derived,
                             _depth=_depth + 1,
                             _aggregate_bytes=aggregate_bytes,
                         )
-                    except UnsupportedFormatError:
-                        continue
 
-                    with database.connect() as connection:
-                        connection.execute(
-                            """
-                            INSERT OR REPLACE INTO containment (
-                                parent_sha256, child_sha256, internal_path,
-                                member_modified_at, compression, depth
-                            ) VALUES (?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                digest,
-                                child_res.object_sha256,
-                                safe_name,
-                                None,
-                                "none",
-                                _depth + 1,
-                            ),
-                        )
-                        connection.commit()
+                    _add_member(
+                        database,
+                        functools.partial(add_attachment, extracted_path),
+                        skipped_members,
+                        parent_sha256=digest,
+                        name=safe_name,
+                        modified_at=None,
+                        compression="none",
+                        depth=_depth + 1,
+                    )
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
     except Exception as error:
@@ -492,6 +512,7 @@ def commit_candidate(
         derived_root=str(layout.derived_root(digest)),
         source_hash_unchanged=True,
         processing=prepared.evidence,
+        skipped_members=skipped_members,
     )
 
 

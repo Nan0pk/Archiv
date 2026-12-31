@@ -8,6 +8,7 @@ from archiv.search.retrieval import (
 )
 from archiv.search.service import (
     CitationChecker,
+    count_matches,
     read_source_excerpt,
     search_documents,
     validate_citation,
@@ -15,6 +16,7 @@ from archiv.search.service import (
 
 __all__ = [
     "CitationChecker",
+    "count_matches",
     "derive_query_variants",
     "read_source_excerpt",
     "rebuild_search_index",

@@ -45,7 +45,12 @@ from archiv.ingestion.ledger import now_iso, record_processing
 from archiv.ingestion.summary import IngestionCounts, write_summary
 from archiv.ingestion.visual_ocr import VisualOcrError, pdf_pages_without_text, run_visual_ocr
 from archiv.model_adapter import ModelConfig, load_model_config
-from archiv.search import rebuild_search_index, search_documents, update_search_index
+from archiv.search import (
+    count_matches,
+    rebuild_search_index,
+    search_documents,
+    update_search_index,
+)
 from archiv.search.index import search_index_path
 from archiv.search.schema import connect_index
 from archiv.storage.database import ArchivDatabase
@@ -206,6 +211,30 @@ def _partial_reason(result: IngestionResult) -> str:
     return "; ".join(lost for item in result.processing if (lost := _lost_text(item, result)))
 
 
+def _left_out(path: Path, result: IngestionResult) -> list[AddProblem]:
+    """The files inside an added ZIP, tar or PDF that were not added, as `add` reports them."""
+
+    problems: list[AddProblem] = []
+    for member in result.skipped_members:
+        inside = path / member.name
+        if member.kind == "unsupported" and not _is_supported_path(inside):
+            reason = _unsupported_reason(inside)
+        else:
+            reason = _ERROR_NAME_PREFIX.sub("", member.reason)
+        problems.append(AddProblem(inside, member.kind, reason))
+    return problems
+
+
+def _partial_reasons(result: IngestionResult) -> str:
+    """Everything an added file is missing: unsearched text and files left out of it."""
+
+    inside = len(result.skipped_members)
+    reasons = [_partial_reason(result)]
+    if inside:
+        reasons.append(f"{inside} file(s) inside it were not added")
+    return "; ".join(reason for reason in reasons if reason)
+
+
 def _prepare_candidate_task(
     candidate: Path,
     home: Path | None,
@@ -248,9 +277,10 @@ def _add_sources(
                 result = ingest_file(active, home=home, rebuild_derived=rebuild_derived)
                 results.append(result)
                 skipped += any(item.status == "skipped" for item in result.processing)
-                if lost := _partial_reason(result):
+                if lost := _partial_reasons(result):
                     degraded += 1
                     problems.append(AddProblem(active, "partial", lost))
+                problems.extend(_left_out(active, result))
             except UnsupportedFormatError as error:
                 rejected += 1
                 problems.append(AddProblem(active, "unsupported", _error_reason(error)))
@@ -355,9 +385,10 @@ def _add_sources(
                         )
                         ordered_results.append((candidate_order[cand], result))
                         skipped += any(item.status == "skipped" for item in result.processing)
-                        if lost := _partial_reason(result):
+                        if lost := _partial_reasons(result):
                             degraded += 1
                             problems.append(AddProblem(cand, "partial", lost))
+                        problems.extend(_left_out(cand, result))
                     except UnsupportedFormatError as error:
                         rejected += 1
                         problems.append(AddProblem(cand, "unsupported", _error_reason(error)))
@@ -367,6 +398,11 @@ def _add_sources(
 
         ordered_results.sort(key=lambda item: item[0])
         results = [res for _, res in ordered_results]
+
+    # Files left out of a container count with the files left out of a folder.
+    for member in (member for result in results for member in result.skipped_members):
+        rejected += member.kind == "unsupported"
+        failed += member.kind == "unreadable"
 
     if results:
         index = (
@@ -405,12 +441,11 @@ PROBLEMS_LISTED = 10
 
 
 def _shown_path(path: Path, source: Path) -> str:
-    if source.is_dir():
-        try:
-            return str(path.relative_to(source))
-        except ValueError:
-            pass
-    return path.name
+    # For a single file, relative to its folder keeps "papers.zip/inside.txt" whole.
+    try:
+        return str(path.relative_to(source if source.is_dir() else source.parent))
+    except ValueError:
+        return path.name
 
 
 def _echo_problems(problems: list[AddProblem], source: Path, *, err: bool) -> None:
@@ -806,17 +841,27 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
 
         try:
             results = search_documents(query, home=home, limit=limit)
+            total = count_matches(query, home=home) if len(results) == limit else len(results)
         except (OSError, RuntimeError, ValueError) as error:
             typer.echo(f"find failed: {type(error).__name__}: {error}", err=True)
             raise typer.Exit(code=1) from error
+        cut = ""
+        if total > len(results):
+            narrow = "--limit (up to 100) or a" if limit < 100 else "a"
+            cut = (
+                f"Showing {len(results):,} of {total:,} matches. "
+                f"Use {narrow} more exact phrase to narrow it down."
+            )
         if json_output:
             _emit_json([result.model_dump(mode="json") for result in results])
+            if cut:
+                typer.echo(cut, err=True)
             return
         if not results:
             typer.echo(f"No verified matches found for: {query}")
             return
 
-        typer.echo(f"Found {len(results)} verified match(es)")
+        typer.echo(cut or f"Found {len(results)} verified match(es)")
         for number, result in enumerate(results, start=1):
             citation = result.citation
             typer.echo(f"{number}. {citation.source_name} — {_locator_text(citation.locator)}")

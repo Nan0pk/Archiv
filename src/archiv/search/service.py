@@ -220,6 +220,20 @@ def search_documents(
     return results
 
 
+def count_matches(query: str, *, home: Path | None = None) -> int:
+    """How many passages hold the literal text, however many a search would return."""
+
+    path = search_index_path(ArchivLayout.resolve(home))
+    if not path.is_file():
+        raise FileNotFoundError("search index missing; run rebuild-search-index")
+    with connect_index(path) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM segments_fts WHERE segments_fts MATCH ?",
+            (_literal_match(query),),
+        ).fetchone()
+    return int(row[0])
+
+
 def validate_citation(
     citation: Citation,
     *,

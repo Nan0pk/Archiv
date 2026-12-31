@@ -978,3 +978,9 @@ Archiv cannot yet use Typer 0.29 or later. Until it does, installs stay on 0.28.
   is not canonical for the object", and adding new files does not repair it. Moving an
   archive works through `archiv backup` and `archiv restore` into the new folder, which
   rewrites the recorded paths and rebuilds the index (checked on 2026-11-18).
+
+## Adding the same ZIP, tar or PDF again does not repeat what was left out of it
+
+- A container that was already added is not opened again, so the second `archiv add` reports
+  it as a duplicate and does not name the files left out the first time. `archiv add
+  --rebuild-derived` opens it again and names them.

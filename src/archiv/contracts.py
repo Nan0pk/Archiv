@@ -124,6 +124,14 @@ class ProcessingEvidence(StrictModel):
     error: str | None = None
 
 
+class SkippedMember(StrictModel):
+    """A file inside a ZIP, tar or PDF that was left out, and why."""
+
+    name: str  # path inside the container, e.g. "inner.zip/notes.xyz"
+    kind: Literal["unsupported", "unreadable"]
+    reason: str
+
+
 class IngestionResult(StrictModel):
     """Successful ingestion result backed by durable storage and processing rows."""
 
@@ -137,6 +145,7 @@ class IngestionResult(StrictModel):
     derived_root: str
     source_hash_unchanged: bool
     processing: list[ProcessingEvidence]
+    skipped_members: list[SkippedMember] = Field(default_factory=list[SkippedMember])
 
 
 class Citation(StrictModel):
