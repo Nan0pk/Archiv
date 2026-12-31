@@ -18,11 +18,24 @@ The harness deterministically generates the committed synthetic corpus, ingests 
 
 The fake model isolates retrieval and validation behavior. It is not evidence of real-model quality.
 
+### What the 22 questions cannot show
+
+Read "all documents found" with care. The corpus has only 12 documents and up to 8 are taken, so picking at random already finds many of them. The questions also use words that the retrieval code lists by hand. So the harness also records, for each question, how many of its needed facts are in the text of the passages that would be sent to the model: "Needed facts present in the text sent to the model: X of Y". A fact counts only when all its terms are there, ignoring case. This is a plain text match: it does not show that a model would read the fact correctly, and a short term can match by accident.
+
+### Everyday documents
+
+The same command then runs a second set, `benchmarks/field_trial/everyday.json`: about 40 invented documents that a private person or small office might keep, many of them near-misses, and 24 questions in everyday wording. No model is used. It reports:
+
+- questions for which every needed document was picked, next to the average for picking the same number of documents at random (worked out exactly);
+- needed facts present in the text sent to the model.
+
+No minimum score is required. The set is small and was written by an AI agent that had read the retrieval code, so it is not an independent test. Its three unanswerable questions count in neither figure: nothing here measures whether Archiv says "I don't know".
+
 ### Retrieval, citation, and answer evidence
 
 For every question the harness records the retrieval strategy version, bounded query variants, candidate and selected passage counts, expected-source recall, duplicate contamination, citation structure, deterministic required-fact coverage, missing-evidence honesty, contradiction acknowledgement, and unsupported claims.
 
-At evidence limit 8, all 22 questions must retrieve every required source. All citation packages must be structurally valid, no fabricated identifier may appear, deterministic completeness and honesty checks must pass, and original hashes must remain unchanged.
+On the first set, at evidence limit 8, all 22 questions must retrieve every required source. All citation packages must be structurally valid, no fabricated identifier may appear, deterministic completeness and honesty checks must pass, and original hashes must remain unchanged.
 
 ### Bounded source-location evidence
 

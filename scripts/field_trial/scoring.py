@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -157,19 +157,30 @@ def normalized_text(home: Path) -> dict[str, str]:
     return result
 
 
+def count_needed_facts(question: Mapping[str, object], texts: Iterable[str]) -> tuple[int, int]:
+    """Count the required facts whose terms all appear in the joined texts."""
+
+    joined = "\n".join(texts).casefold()
+    facts = cast(Sequence[Mapping[str, object]], question["required_facts"])
+    present = sum(
+        all(str(term).casefold() in joined for term in cast(Sequence[object], fact["terms"]))
+        for fact in facts
+    )
+    return present, len(facts)
+
+
 def facts_exist(
     question: Mapping[str, object], normalized: Mapping[str, str], source_files: Mapping[str, str]
 ) -> bool:
-    text = "\n".join(
-        normalized.get(source_files[source_id], "")
-        for source_id in cast(Sequence[str], question["expected_sources"])
-        if source_id in source_files
-    ).casefold()
-    return all(
-        str(term).casefold() in text
-        for fact in cast(Sequence[Mapping[str, object]], question["required_facts"])
-        for term in cast(Sequence[object], fact["terms"])
+    present, total = count_needed_facts(
+        question,
+        (
+            normalized.get(source_files[source_id], "")
+            for source_id in cast(Sequence[str], question["expected_sources"])
+            if source_id in source_files
+        ),
     )
+    return present == total
 
 
 def failure_category(
@@ -221,6 +232,7 @@ def aggregate_results(
         float(cast(float, cast(Mapping[str, object], item["answer_quality"])["completeness_score"]))
         for item in results
     ]
+    retrievals = [cast(Mapping[str, object], item["retrieval"]) for item in results]
     citation_valid = [
         bool(cast(Mapping[str, object], item["citation_integrity"])["valid"]) for item in results
     ]
@@ -236,6 +248,12 @@ def aggregate_results(
             "mean_recall_at_evidence_limit": round(sum(recalls) / len(recalls), 4),
             "questions_with_full_recall": sum(value == 1 for value in recalls),
             "questions_with_retrieval_miss": sum(value < 1 for value in recalls),
+            "needed_facts_present": sum(
+                int(cast(int, item["needed_facts_present"])) for item in retrievals
+            ),
+            "needed_fact_count": sum(
+                int(cast(int, item["needed_fact_count"])) for item in retrievals
+            ),
         },
         "citation_integrity": {
             "structurally_valid_questions": sum(citation_valid),
@@ -314,6 +332,24 @@ def list_defects(aggregate: Mapping[str, object]) -> list[dict[str, object]]:
     return defects
 
 
+def _everyday_lines(everyday: Mapping[str, object]) -> list[str]:
+    return [
+        "## Everyday documents (measured without a model)",
+        "",
+        f"{everyday['corpus_document_count']} invented documents, "
+        f"{everyday['question_count']} questions, up to {everyday['evidence_limit']} "
+        "passages sent for each.",
+        "",
+        "- Questions with every needed document picked: "
+        f"{everyday['questions_with_every_needed_document']} of "
+        f"{everyday['questions_needing_documents']} (picking as many documents at random: "
+        f"{everyday['random_pick_questions_with_every_needed_document']} on average)",
+        "- Needed facts present in the text sent to the model: "
+        f"{everyday['needed_facts_present']} of {everyday['needed_fact_count']}",
+        "",
+    ]
+
+
 def render_markdown(summary: Mapping[str, object]) -> str:
     aggregate = cast(Mapping[str, object], summary["aggregate"])
     retrieval = cast(Mapping[str, object], aggregate["retrieval"])
@@ -340,9 +376,16 @@ def render_markdown(summary: Mapping[str, object]) -> str:
         f"- Median question latency: {performance['median_question_duration_ms']} ms",
         f"- Dominant failure: {aggregate['dominant_failure']}",
         "",
-        "## Confirmed defects",
-        "",
     ]
+    if "needed_fact_count" in retrieval:
+        lines.insert(
+            lines.index(f"- Mean recall: {retrieval['mean_recall_at_evidence_limit']}") + 1,
+            "- Needed facts present in the text sent to the model: "
+            f"{retrieval['needed_facts_present']} of {retrieval['needed_fact_count']}",
+        )
+    if "everyday" in summary:
+        lines.extend(_everyday_lines(cast(Mapping[str, object], summary["everyday"])))
+    lines.extend(["## Confirmed defects", ""])
     for defect in cast(Sequence[Mapping[str, object]], summary["defects"]):
         lines.extend(
             [

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 from argparse import Namespace
+from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 from urllib.error import HTTPError
@@ -20,6 +21,12 @@ assert SPEC is not None and SPEC.loader is not None
 FIELD_TRIAL: Any = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = FIELD_TRIAL
 SPEC.loader.exec_module(FIELD_TRIAL)
+
+from field_trial.everyday import EVERYDAY_BENCHMARK, random_pick_chance  # noqa: E402
+from field_trial.fixtures import source_maps  # noqa: E402
+from field_trial.scoring import count_needed_facts, normalized_text  # noqa: E402
+
+from archiv.ingestion.service import ingest_file  # noqa: E402
 
 
 def test_benchmark_definition_is_valid_and_broad() -> None:
@@ -217,11 +224,23 @@ def test_public_report_markdown_contains_measured_fields() -> None:
     summary: dict[str, Any] = {
         "corpus_document_count": 12,
         "question_count": 22,
+        "everyday": {
+            "corpus_document_count": 40,
+            "question_count": 24,
+            "evidence_limit": 8,
+            "questions_needing_documents": 21,
+            "questions_with_every_needed_document": 9,
+            "random_pick_questions_with_every_needed_document": 3.5,
+            "needed_facts_present": 4,
+            "needed_fact_count": 26,
+        },
         "aggregate": {
             "retrieval": {
                 "questions_with_full_recall": 10,
                 "questions_with_retrieval_miss": 12,
                 "mean_recall_at_evidence_limit": 0.5,
+                "needed_facts_present": 3,
+                "needed_fact_count": 7,
             },
             "citation_integrity": {
                 "structurally_valid_questions": 22,
@@ -248,6 +267,8 @@ def test_public_report_markdown_contains_measured_fields() -> None:
     }
     markdown = FIELD_TRIAL.render_markdown(summary)
     assert "Retrieval misses: 12" in markdown
+    assert "Needed facts present in the text sent to the model: 3 of 7" in markdown
+    assert "9 of 21 (picking as many documents at random: 3.5 on average)" in markdown
     assert "Dominant failure: query construction failure" in markdown
 
 
@@ -292,5 +313,64 @@ def test_public_benchmark_executes_end_to_end(tmp_path: Path) -> None:
     assert aggregate["answer_quality"]["mean_completeness_score"] == 1.0
     assert aggregate["answer_quality"]["unsupported_claim_count"] == 0
     assert aggregate["dominant_failure"] == "none"
+    assert (
+        aggregate["retrieval"]["needed_facts_present"]
+        <= aggregate["retrieval"]["needed_fact_count"]
+    )
+    everyday = summary["everyday"]
+    assert everyday["question_count"] == len(everyday["questions"])
+    assert everyday["needed_fact_count"] > 0
+    assert 0 <= everyday["needed_facts_present"] <= everyday["needed_fact_count"]
+    assert (
+        0
+        <= everyday["questions_with_every_needed_document"]
+        <= everyday["questions_needing_documents"]
+    )
     assert (args.output / "public-results.json").is_file()
     assert (args.output / "public-report.md").is_file()
+
+
+def test_needed_facts_are_counted_only_when_every_term_is_present() -> None:
+    question: dict[str, object] = {
+        "required_facts": [
+            {"terms": ["SQLite", "FTS5"]},
+            {"terms": ["August 5"]},
+            {"terms": ["budget", "900"]},
+        ]
+    }
+    texts = ["We use sqlite.", "fts5 search starts AUGUST 5.", "The budget is unknown."]
+    assert count_needed_facts(question, texts) == (2, 3)
+    assert count_needed_facts(question, []) == (0, 3)
+
+
+def test_random_pick_yardstick_matches_hand_counts() -> None:
+    assert random_pick_chance(4, 1, 2) == 0.5
+    assert random_pick_chance(4, 2, 2) == pytest.approx(1 / 6)
+    assert random_pick_chance(4, 2, 1) == 0.0
+
+
+def test_everyday_set_is_well_formed(tmp_path: Path) -> None:
+    benchmark: dict[str, object] = FIELD_TRIAL.load_benchmark(EVERYDAY_BENCHMARK)
+    questions = cast(list[dict[str, Any]], benchmark["questions"])
+    kinds = Counter(str(item["kind"]) for item in questions)
+    assert kinds["no-answer"] == 3
+    assert kinds["spreadsheet-row"] == 4
+    assert kinds["far-from-words"] == 3
+    assert kinds["synonym"] == 3
+    by_id, _ = source_maps(benchmark)
+    corpus = tmp_path / "corpus"
+    FIELD_TRIAL.generate_public_corpus(benchmark, corpus)
+    home = tmp_path / "home"
+    for path in sorted(corpus.iterdir()):
+        ingest_file(path, home=home)
+    text = normalized_text(home)
+    assert len(text) == len(by_id)
+    for question in questions:
+        if question["kind"] == "no-answer":
+            assert question["expected_sources"] == []
+            assert question["required_facts"] == []
+            continue
+        assert question["expected_sources"] and question["required_facts"]
+        needed = [text[by_id[source]] for source in question["expected_sources"]]
+        present, total = count_needed_facts(question, needed)
+        assert present == total, question["id"]

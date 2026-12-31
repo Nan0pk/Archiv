@@ -22,11 +22,13 @@ from field_trial.common import (
     load_benchmark,
     sha256_file,
 )
+from field_trial.everyday import run_everyday_trial
 from field_trial.fixtures import FakeModelServer, generate_public_corpus, source_maps
 from field_trial.scoring import (
     aggregate_results,
     calculate_retrieval_metrics,
     copy_report_artifacts,
+    count_needed_facts,
     facts_exist,
     failure_category,
     json_output,
@@ -90,8 +92,11 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
             retrieval = calculate_retrieval_metrics(
                 cast(Sequence[str], question["expected_sources"]), source_ids, limit
             )
+            present, needed = count_needed_facts(question, [item.text for item in selected])
             retrieval.update(
                 {
+                    "needed_facts_present": present,
+                    "needed_fact_count": needed,
                     "derived_query": [
                         variant.query for variant in package.diagnostics.query_variants
                     ],
@@ -162,6 +167,7 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
     after = {path.name: sha256_file(path) for path in corpus.iterdir() if path.is_file()}
     aggregate = aggregate_results(results, float(cast(float, add["duration_ms"])))
     artifacts = copy_report_artifacts(report_payload, home, output)
+    everyday = run_everyday_trial(command, workspace)
     summary: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "mode": "public",
@@ -175,6 +181,7 @@ def run_public_trial(args: argparse.Namespace) -> dict[str, object]:
             "purpose": "isolate retrieval and deterministic validators",
         },
         "aggregate": aggregate,
+        "everyday": everyday,
         "defects": list_defects(aggregate),
         "source_navigation": {
             "source_name_available": True,
