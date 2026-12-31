@@ -29,17 +29,28 @@ def _read(root: Path, relative: str) -> str:
 
 
 # Current CoWork wraps two values but still passes them on: the inherited environment
-# minus vault tokens, and the server's result with resolved vault secrets masked.
+# minus vault tokens, and the server's result with resolved vault secrets masked. It also
+# opens a fourth channel, for its own Salesforce server only, and keeps the masked result in
+# a constant that the same method returns at its end.
 # Accept those spellings as well as the pinned one; anything else still fails.
 _ALSO_ACCEPTED = {
-    "...process.env": r"\.\.\.withoutVaultTokens\(process\.env\)",
-    "return result as MCPCallResult": r"return\s+redactMcpCallResult\(result as MCPCallResult\)",
+    "...process.env": (r"\.\.\.withoutVaultTokens\(process\.env\)",),
+    'stdio: ["pipe", "pipe", "pipe"]': (
+        r'stdio: bindSalesforce \? \["pipe", "pipe", "pipe", "ipc"\]'
+        r' : \["pipe", "pipe", "pipe"\]',
+    ),
+    "return result as MCPCallResult": (
+        r"return\s+redactMcpCallResult\(result as MCPCallResult\)",
+        # Both lines have to be in one method: a method ends at a brace indented like its start.
+        r"(?ms)^([ \t]*)private async executeToolCall\((?:(?!^\1\}).)*?"
+        r"^\s*const reply = redactMcpCallResult\(result as MCPCallResult\);"
+        r"(?:(?!^\1\}).)*?^\s*return reply;",
+    ),
 }
 
 
 def _accepts(phrase: str, source: str) -> bool:
-    pattern = _ALSO_ACCEPTED.get(phrase)
-    return pattern is not None and re.search(pattern, source) is not None
+    return any(re.search(pattern, source) for pattern in _ALSO_ACCEPTED.get(phrase, ()))
 
 
 def main() -> None:

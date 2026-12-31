@@ -424,6 +424,16 @@ They were still open on GitHub as of 2026-11-17; dismissing them (reasons below)
   evidence outside CoWork. The lock was not changed.
 - **2026-11-17:** after [#282](https://github.com/Nan0pk/Archiv/pull/282) the job passes
   on `main` again; the whole `Field trial` workflow succeeded on `c4b9cf6`.
+- **2026-12-31: third drift.** The job had been failing since 2026-12-27. The CoWork revision
+  read was `main` at `a0f1ab7`. `StdioTransport.ts` opens a fourth channel to the server it
+  starts, but only for CoWork's own Salesforce server; every other server still gets the same
+  three pipes. `MCPServerConnection.ts` keeps the masked result in a constant and returns it
+  at the end of the same method. It returns an error instead only when a tool asks for a
+  "write receipt", which no Archiv tool does. The checker accepts these two spellings and
+  nothing looser. The transport also imports the `uuid` package now, so the `current` jobs
+  install that one package, in the version CoWork asks for and without install scripts.
+  With both changes the source check, the transport probe and the check of its evidence
+  passed on `a0f1ab7`, run in a cloud container. The lock was not changed.
 - Future upstream drift can still fail this early-warning check; investigate it rather
   than skipping the job. Changing the pinned revision remains a separate manual decision.
 
@@ -741,67 +751,72 @@ was lost when the file is added. This is tracker item 10 in
 `tests/test_user_cli.py::test_add_does_not_flag_a_native_text_pdf_as_degraded` pins the
 remaining `status` count so the gap stays visible.
 
-## Arabic-script text in PDFs is stored mirror-spelled, so it cannot be found by typing ordinary letters
+## Arabic-script text in PDFs was stored mirror-spelled (repaired; older libraries need a rebuild)
 
-The pipeline reads PDF text with `pdfplumber` (which uses `pdfminer.six`; the optional `pdf`
-extra), and with `pypdf` for a page where `pdfplumber` finds no words or when `pdfplumber` is not
-installed. For Arabic-script pages `pdfplumber` returns each word with its letters in visual
-(left-to-right) order and as presentation forms (Unicode U+FB50 to U+FEFF; for example the isolated
-kaf `ﻙ`, U+FED9, where the ordinary letter is `ك`, U+0643). The words of each line also come out
-left to right, but that part is our own code: `_cluster_words_into_lines` sorts every line by its
-left edge whatever the script. Nothing repairs this and the search index does not fold it, so a
-search typed with ordinary letters does not match. Quotations in reports are expected to read
-backwards for the same reason; that was not checked. (An earlier version of this entry blamed
-`pypdf` and described only the presentation forms; both were wrong or incomplete.)
+**What was wrong.** With the optional `pdf` add-on, every Urdu, Arabic, Persian or Hebrew word
+from a PDF was stored with its letters backwards, often as display shapes (Unicode U+FB50 to
+U+FEFF) that no keyboard types. Typed words found nothing. On a seeded sample of 100 PDFs from
+the test collection, 75 of the 96 with text were Arabic-script, and the stored words agreed with
+two independent readers' only 0.02 to 0.03. On one of them, 40 typed words found 0 documents.
 
-**Measured** on a seeded sample of 100 PDFs drawn from all five folders of the test collection
-(the first one or two pages of each):
-- 75 of the 96 PDFs with text are Arabic-script; `pdfplumber` stored presentation forms in 63 of
-  them (so in 12 it did not).
-- Word-set agreement between readers (Dice coefficient, median over the Arabic-script PDFs, after
-  NFKC and folding the yeh, kaf and alef variants, tatweel and diacritics): PDFium and poppler,
-  two independent engines, 0.99; `pypdf` and PDFium 0.74; `pdfplumber` and each of the others
-  0.02 to 0.03.
-- An independent check with OCR (Tesseract, Arabic and English, 14 pages from 7 PDFs; imperfect,
-  for instance on Persian letters): the share of the OCR's words that each reader also has was
-  0.04 for `pdfplumber`, 0.65 for `pypdf`, 0.67 for PDFium and 0.65 for poppler.
-- The reversal, on the first page of 30 of those Arabic-script PDFs: `pdfplumber`'s words agree
-  with PDFium's 0.03 as stored (range 0.01 to 0.60) and 0.94 once the letters inside each Arabic
-  run are reversed.
-- A repair tried on the line segments the pipeline stores (first page of 40 Arabic-script PDFs,
-  against PDFium's text): reversing the letters inside each Arabic run after NFKC gives word
-  agreement 0.92 but keeps only 0.14 of adjacent word pairs; NFKC followed by the Unicode
-  bidirectional reordering (`python-bidi`) gives 0.92 and 0.87 (lowest file 0.68). It works on
-  each line's text, so the bounding boxes and page numbers stay as they are.
-- One Arabic PDF, shipped code: 40 of its words typed with ordinary letters found 0 documents,
-  while 10 of 10 words copied from the stored text found it, so the search itself works.
+**What happens now.** `src/archiv/ingestion/pdf_rtl.py` puts the letters of such pages in reading
+order from their positions, replaces display shapes by ordinary letters, and reads the right
+column first. Where a PDF attaches the real text to its shapes, as Chrome and LibreOffice do, that
+text is used; Nastaliq Urdu cannot be read without it. Table cells get the same treatment. Page
+numbers, boxes and originals are as before. The owner accepted on 31 December 2026 that the stored
+text, and so the citations to it, change.
 
-**How much it affects.** In the big test home (the 9,061 documents ingested from the AX folders
-only, a different set from the sample above), 38 of 78 PDFs (49%) hold presentation forms, and so
-do 5 other documents (4 old Word files and 1 InPage file): 43 of 8,578 indexed documents. That
-count is of presentation forms, not of reversal. The share elsewhere depends on how many
-Arabic-script PDFs a collection holds. Other right-to-left scripts (Hebrew, and Urdu or Pashto
-written in Arabic script) are likely to behave the same; they were not tested.
+**Measured** with the add-on, on 36 PDFs in Urdu, Arabic, Persian and Hebrew made for this with
+Chrome, LibreOffice and ReportLab in four typefaces, against the text they were made from (vowel
+marks and spelling variants of one letter not counted as errors): 0.95 or more of the words are
+right in 35 of them, and the last uses a typeface without some Urdu letters. Before, 0.04 to 0.12
+were right. Of the 1,136 PDFs in Mozilla's public pdf.js test collection, 17 hold right-to-left
+text and changed. The owner's own collection, which the first figures come from, was not available
+here, so **the repair has not been measured on it**.
 
-**What is not done, and the choices.** Changing what is stored changes what citations quote, so
-this is for the owner to decide. Folding on the search side cannot undo reversed letters.
-- Repair the lines `pdfplumber` already builds (NFKC and bidirectional reordering): keeps
-  bounding boxes and pages. It needs a reordering routine. `python-bidi` ships the GPL-3.0 and
-  LGPL-3.0 texts and its metadata says LGPL (this repository is Apache-2.0); PyICU wraps the C ICU
-  library (its licence was not checked here); a small routine of our own could cover the simple
-  cases.
-- Take the text from PDFium or poppler (ordinary letters, reading order): the lines and their
-  bounding boxes would have to be rebuilt.
-- Use `pypdf` for Arabic-script pages: the letters are in the right order but are presentation
-  forms (which NFKC folds), there are no bounding boxes, and its words agree with PDFium's only
-  0.74.
+**What you need to do.**
+- PDFs already in a library keep their old text. Run `archiv add --rebuild-derived` on their
+  folder again. For a single document, run `archiv rebuild-derived` with its identifier and then
+  `archiv rebuild-search-index`; without the second step it still cannot be found. Citations
+  saved from the old text of such a PDF then no longer validate, and have to be made again.
+- The Fedora installer does not install the `pdf` add-on. Without it, `pypdf` reads the page:
+  display shapes are now replaced there too, but words can be split, joined or misplaced, and
+  numbers moved. On the same files 0.00 to 0.89 of the words were right, worst for Nastaliq.
+
+**What is still not right.**
+- A Nastaliq PDF without the real text attached gives gaps (`�`), because its shapes do not say
+  which letter they are. The same goes for any font that does not name its letters.
+- Some programs name a letter's look-alike: `ی` (Persian) for `ي` (Arabic), or `ھ` for `ه`. The
+  stored word then has that letter, and a search for the other spelling does not find it.
+- The invisible joiner in Persian words such as `کتاب‌ها` is not drawn, so a blank is stored.
+- A number with hyphens or a plus sign (a date, a phone number, a range) is stored the way the
+  page shows it. In right-to-left text some programs print `12-05-2024` as `2024-05-12`; that is
+  then what is stored. Numbers with only blanks between them are read from right to left, and a
+  sign such as `%` or `$` can end up on the other side of its number. A minus sign printed after
+  a number (`45000-`) is stored in front of it.
+- A line with both English and right-to-left words has no certain order. Archiv goes by the
+  page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
+- Three or more rows of labels and values without lines around them look like two columns, so
+  all the labels are read first and then all the values. English pages have the same fault.
+- A vowel mark placed exactly between two letters may be given to the wrong one of them.
+- Slanted or sideways right-to-left text is still stored backwards.
+
+## Words printed across the middle of a PDF page were dropped (fixed)
+
+With the `pdf` add-on, a page whose text stands on both sides of the middle, with no long word
+across it, is read as two columns. A short word printed over the middle was in neither column and
+was left out, in any language, without a word about it. It now goes to the side that holds its
+centre. In Mozilla's pdf.js test collection of 1,136 PDFs this brings back 989 words in 86 of
+them; no word was lost, 1,005 are unchanged, 17 are the right-to-left files above, and 28 cannot be
+read by the old or the new version. PDFs already added need the
+same rebuild as above to get their missing words.
 
 ## Typer 0.29 broke the desktop window's command forms (fixed)
 
 Typer 0.29.0 (released 9 November 2026) changed how a command describes its options, so the
 desktop window's console showed plain text boxes where file pickers and drop-downs belong.
 Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read both forms
-([#294](https://github.com/Nan0pk/Archiv/pull/294)). It now allows `typer>=0.12,<0.30`.
+([#294](https://github.com/Nan0pk/Archiv/pull/294)). It now allows `typer>=0.12,<0.31`.
 
 ## Memory: building without a model over a collection that was read by a model
 

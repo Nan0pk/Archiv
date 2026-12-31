@@ -69,6 +69,9 @@ def read_in_worker(
         str(MAX_MEMORY_BYTES),
         str(MAX_EXPANDED_BYTES),
     ]
+    # With PYTHONUNBUFFERED set, as many containers do, the child's one large write stops at the
+    # output limit without an error, and a result that is too big looked like a damaged file.
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as diagnostic:
         try:
             completed = subprocess.run(
@@ -76,6 +79,7 @@ def read_in_worker(
                 input=request.encode("utf-8"),
                 stdout=output,
                 stderr=diagnostic,
+                env=environment,
                 timeout=MAX_TIMEOUT_SECONDS,
                 check=False,
             )

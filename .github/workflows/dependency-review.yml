@@ -37,7 +37,7 @@ jobs:
 
       - name: Review dependency changes
         if: steps.dependency-graph.outputs.enabled == 'true'
-        uses: actions/dependency-review-action@789feb0d345fabae66e2f42aa6c3e49ff814c35a
+        uses: actions/dependency-review-action@d97f3e68362906bfaac5f3aae155655d0ee17f4b
         with:
           vulnerability-check: true
           license-check: false

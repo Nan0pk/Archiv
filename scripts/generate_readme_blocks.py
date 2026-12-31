@@ -42,7 +42,7 @@ FAMILIES: dict[str, tuple[str, str]] = {
     "plain-text": ("Plain text", "A citation points to a line"),
     "pdf": (
         "PDF",
-        "Scanned pages need Tesseract and Poppler; Arabic-script text is a known problem (below)",
+        "Scanned pages need Tesseract and Poppler; Urdu and Arabic need the `pdf` add-on (below)",
     ),
     "office-word": ("Word", "Text inside tracked insertions and content controls is not read"),
     "legacy-office-word": (

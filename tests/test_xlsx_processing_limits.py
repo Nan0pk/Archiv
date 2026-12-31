@@ -278,3 +278,24 @@ def test_oversized_response_is_reported_as_a_resource_limit(
 
     with pytest.raises(NativeResourceLimitError, match="could not write its complete result"):
         normalize(path, sha256_file(path))
+
+
+@pytest.mark.parametrize("unbuffered", ("1", None))
+def test_a_real_result_that_is_too_large_is_not_called_damaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unbuffered: str | None
+) -> None:
+    path = tmp_path / "long.xlsx"
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    for number in range(400):
+        sheet.append([f"cell text {number}"] * 5)
+    book.save(path)
+    monkeypatch.setattr(xlsx_process, "MAX_EXPANDED_BYTES", 20_000)
+    if unbuffered is None:
+        monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONUNBUFFERED", unbuffered)
+
+    with pytest.raises(NativeResourceLimitError, match="response size limit exceeded"):
+        normalize(path, sha256_file(path))

@@ -190,7 +190,7 @@ ALL_EXTRACTORS: tuple[Extractor, ...] = (
     ),
     Extractor(
         name="pdf",
-        version="1",
+        version="2",
         suffixes=frozenset({".pdf"}),
         media_types=frozenset({"application/pdf"}),
         magic=(b"%PDF-",),

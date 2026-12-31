@@ -191,7 +191,7 @@ More in [search and citations](docs/search.md).
 | Kind | Extensions | Support | How the text is read | Worth knowing |
 | --- | --- | --- | --- | --- |
 | Plain text | `.txt` `.md` | ✅ Full | Read directly | A citation points to a line |
-| PDF | `.pdf` | ✅ Full | Read directly | Scanned pages need Tesseract and Poppler; Arabic-script text is a known problem (below) |
+| PDF | `.pdf` | ✅ Full | Read directly | Scanned pages need Tesseract and Poppler; Urdu and Arabic need the `pdf` add-on (below) |
 | Word | `.docx` | ✅ Full | Read directly | Text inside tracked insertions and content controls is not read |
 | Word, old format | `.doc` | 🟡 Partial | Read directly | No styles, comments, tracked changes or table structure |
 | Rich Text Format | `.rtf` | 🟡 Partial | Read directly | Headers, footers, footnotes and tables are dropped |
@@ -225,10 +225,12 @@ The full list is in [known issues](docs/known-issues.md).
   collection, one small model invented an answer and cited real passages for it in 2 of 8 runs
   ([field notes](docs/field-notes-2026-08-24-real-world-corpus-retest.md)). The "Check These
   First" list catches only some mistakes.
-- **Arabic-script text in PDFs often cannot be found by typing ordinary letters.** The stored
-  letters are display shapes, and with the optional `pdf` add-on the letters of each word are
-  also reversed. Urdu and Pashto are likely affected but were not tested. Not repaired yet.
-- **The installer leaves out the `pdf` add-on**, which gives better PDF layout and tables.
+- **The installer leaves out the `pdf` add-on, and Urdu, Arabic, Persian and Hebrew PDFs need
+  it.** With it, their words are stored the way they are read and typed; hyphenated numbers are
+  stored as printed. Without it, words come out broken or out of order, worst in Nastaliq Urdu.
+  The add-on also gives better layout and tables.
+- **PDFs added before version 0.1.0a8 keep their old text** until you rebuild them
+  ([how, and what it changes](docs/known-issues.md)).
 - **Some formats are only partly read.** See the 🟡 rows above.
 - **Run one `archiv add` at a time** on a library. If the power fails during a large add, run
   it again.

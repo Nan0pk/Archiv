@@ -101,7 +101,8 @@
       "macros": "embedded scripts and actions are never executed",
       "encryption": "empty-password decryption attempted; genuinely password-protected files marked pdf_locked without password guessing",
       "known_limits": [
-        "pages without native text yield conditional visual_ocr segments only when local Tesseract and Poppler tools are present (page, line, and pixel-region locators); with tools absent ingestion stays valid with no searchable text"
+        "pages without native text yield conditional visual_ocr segments only when local Tesseract and Poppler tools are present (page, line, and pixel-region locators); with tools absent ingestion stays valid with no searchable text",
+        "right-to-left text (Urdu, Arabic, Persian, Hebrew) is stored in reading order only with the optional pdf extra; without it words can be split, joined or misplaced; Nastaliq fonts also need the PDF to carry the real text, as Chrome and LibreOffice write it"
       ],
       "support_level": "full"
     },

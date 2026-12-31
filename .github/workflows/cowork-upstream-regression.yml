@@ -105,6 +105,14 @@ jobs:
             --mode ${{ matrix.mode }} \
             --output-dir cowork-artifacts/${{ matrix.mode }}
 
+      # CoWork's transport now loads its Salesforce sign-in code, which imports this package.
+      # Nothing else of the desktop application is installed, and no install script runs.
+      - name: Install the package current CoWork's transport imports
+        if: matrix.mode == 'current'
+        run: |
+          version="$(node -p "require('./cowork-source/package.json').dependencies.uuid")"
+          npm install --no-save --no-audit --no-fund --ignore-scripts --prefix . "uuid@${version}"
+
       - name: Exercise Archiv with CoWork's actual stdio transport
         run: |
           npx --yes tsx@4.20.6 scripts/cowork_stdio_probe.ts \
