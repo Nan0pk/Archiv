@@ -10,6 +10,7 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+from zipfile import is_zipfile
 
 from archiv.contracts import NormalizedDocument
 from archiv.ingestion.formats import MalformedInputError, UnsupportedFormatError
@@ -506,6 +507,10 @@ def check_content_signature(path: Path, extractor: Extractor, suffix: str) -> No
             f"file content signature does not match claimed format '{suffix}' "
             "(not a WAVE container)"
         )
+
+    # Word, Excel, PowerPoint and OpenDocument files are ZIP packages too.
+    if head.startswith(b"PK\x03\x04") and not is_zipfile(path):
+        raise MalformedInputError("the file is damaged: a part of it is missing")
 
 
 def export_registry_compatibility() -> list[dict[str, object]]:

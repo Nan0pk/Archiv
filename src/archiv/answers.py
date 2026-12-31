@@ -26,6 +26,10 @@ WHAT_WAS_CHECKED: Final[str] = (
 _LABELS = re.compile(r"\[(\s*(?:CIT-)?\d+(?:\s*,\s*(?:CIT-)?\d+)*\s*)\]")
 _IDENTIFIER = re.compile(r"\bCIT-\d+\b")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_GROUPED = re.compile(r"\d{1,3}(,\d{3})+(\.\d+)?|\d{1,2}(,\d{2})*,\d{3}(\.\d+)?")  # 1,50,000.50
+_DECIMAL_COMMA = re.compile(r"\d{1,3}(\.\d{3})+(,\d+)?|\d+,\d{1,2}")  # 4.500,00
+_PART_OF_A_NAME = re.compile(r"(?<=[^\W\d_])\d{1,2}(?![.,]?\d)")  # "Q1", but not "Rs4500"
+_HEADING = re.compile(r"[^\W\d_]|(19|20)\d\d$")  # "Budget 2026" or "2026", but not "4500 GBP"
 _UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -56,9 +60,12 @@ def own_words(text: str, passages: Mapping[str, SearchResult]) -> str:
 def _statement(
     text: str, citation_ids: Iterable[str], passages: Mapping[str, SearchResult]
 ) -> Statement:
-    unlabelled = _IDENTIFIER.sub(" ", _LABELS.sub(" ", text))
-    numbers = re.findall(rf"(?<![\w.,]){_NUMBER.pattern}", unlabelled)
-    return Statement(own_words(text, passages), tuple(citation_ids), tuple(numbers))
+    said = _IDENTIFIER.sub(" ", _LABELS.sub(" ", text))
+    for passage in passages.values():
+        said = said.replace(passage.citation.source_name, " ")
+    runs = _NUMBER.findall(_PART_OF_A_NAME.sub("", said))
+    numbers = tuple(number for run in runs for number in _split(run))
+    return Statement(own_words(text, passages), tuple(citation_ids), numbers)
 
 
 def statements(
@@ -125,15 +132,21 @@ def row_lines(citation_id: str, passages: Mapping[str, SearchResult]) -> list[st
 def _checked_text(citation_id: str, passages: Mapping[str, SearchResult]) -> str:
     """Where a number in a statement may come from: the cited passage, or a cell's row.
 
-    A heading such as "Budget 2026" counts too. A bare number in the first row does not,
+    A heading such as "Budget 2026" counts too. An amount in the first row does not,
     because that row may be data about something else.
     """
 
     rows = [*_sent_rows(citation_id, passages).values()]
     if not rows:
         return passages[citation_id].text
-    headings = [text for text in rows[0].values() if any(map(str.isalpha, text))]
+    headings = [text for text in rows[0].values() if _HEADING.match(text.strip())]
     return "\n".join([*headings, *rows[-1].values()])
+
+
+def _split(run: str) -> list[str]:
+    """The numbers in digits joined by commas: "45,000" is one, "3,4,5" are three."""
+
+    return [run] if _GROUPED.fullmatch(run) else run.split(",")
 
 
 def _value(number: str) -> str:
@@ -146,16 +159,16 @@ def _value(number: str) -> str:
 
 
 def _values_in(text: str) -> set[str]:
-    """Every value that can be read in a text: "3,4500,paid" holds 3 and 4500 as well."""
+    """Every value that can be read in a text. "4.500" may be a small number or a large one."""
 
     values: set[str] = set()
     for run in _NUMBER.findall(text):
-        groups = run.split(",")
-        for start in range(len(groups)):
-            for end in range(start + 1, min(start + 5, len(groups)) + 1):
-                values.add(_value("".join(groups[start:end])))
-        values.update(map(_value, re.split("[.,]", run)))
-        values.add(_value(run.replace(".", "").replace(",", ".")))  # 4.500,00
+        for number in _split(run):
+            values.add(_value(number))
+            if number.count(".") > 1:  # 31.12.2026
+                values.update(map(_value, number.split(".")))
+        if _DECIMAL_COMMA.fullmatch(run):
+            values.add(_value(run.replace(".", "").replace(",", ".")))
     return values
 
 

@@ -101,8 +101,8 @@
 - Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
   instead of naming the maintainers' test console.
 - `archiv restore` says that a backup is damaged, instead of showing a crash report.
-- Running the installer again for the version you already have keeps the working program until
-  the new one runs. Before, it was deleted first, so a failed download left you without one.
+- The installer puts a new copy to use only after it has run. Before, installing the same
+  version again deleted the working program first, so a failed download left you without one.
 - Pictures inside a ZIP, tar or PDF now reach an existing picture index. Before, similar-picture
   search missed them until the index was rebuilt.
 

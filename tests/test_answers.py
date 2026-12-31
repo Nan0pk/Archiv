@@ -107,6 +107,25 @@ def test_a_number_that_the_cited_passage_lacks_is_pointed_out() -> None:
     assert "does not contain 5,000 or 14 or 2031" in remarks[0]
 
 
+@pytest.mark.parametrize(
+    ("passage", "said"),
+    [
+        ("The fee is 1.5 percent.", "The fee is 15 percent."),
+        ("The price is 12.50 pounds.", "The price is 1250 pounds."),
+        ("The price is 12.50 pounds.", "The price is 50 pounds."),
+        ("Rent is 1,200 pounds.", "Rent is 200 pounds."),
+        ("Meet at 10.30.", "Meet at 1030."),
+        ("Rent is Rs. 4,500.", "Rent is Rs.9,500."),
+        ("Rent is EUR 4500.", "Rent is EUR9000."),
+    ],
+)
+def test_a_wrong_number_is_reported(passage: str, said: str) -> None:
+    passages = {"CIT-1": _passage(passage, "lease.txt")}
+    remarks = things_to_check(statements(_response((said, ["CIT-1"])), passages)[0], passages)
+
+    assert [remark.split(" contain ")[0] for remark in remarks] == ["The cited passage does not"]
+
+
 def _cells(**cells: str) -> list[SearchResult]:
     return [_passage(text, "a.xlsx", sheet="Budget", cell=cell) for cell, text in cells.items()]
 
@@ -126,11 +145,19 @@ def test_a_cell_is_checked_and_shown_with_its_row() -> None:
 
 
 def test_a_number_from_another_row_does_not_count() -> None:
-    cells = _cells(A1="Rent", B1="4500", A2="Security", B2="1200")
+    cells = _cells(A1="Rent", B1="4500 GBP", A2="Security", B2="1200 GBP")
     shown = _shown(_response(("Security costs 4500.", ["CIT-4"])), *cells)
 
     assert "The cited passage does not contain 4500" in shown
-    assert "     row 1: A Rent | B 4500\n     row 2: A Security | B 1200\n" in shown
+    assert "     row 1: A Rent | B 4500 GBP\n     row 2: A Security | B 1200 GBP\n" in shown
+
+
+def test_a_year_above_a_column_counts() -> None:
+    cells = _cells(A1="Item", B1="2026", A2="Rent", B2="4500")
+
+    assert "Check These First" not in _shown(
+        _response(("The rent for 2026 is 4500.", ["CIT-4"])), *cells
+    )
 
 
 @pytest.mark.parametrize(
@@ -144,6 +171,9 @@ def test_a_number_from_another_row_does_not_count() -> None:
         ("4.500,00 EUR", "It costs 4,500 euros."),
         ("کرایہ ۴۵۰۰ روپے", "The rent is 4500."),
         ("Rent is 45,000.", "According to CIT-1 [1], the rent is 45000."),
+        ("Rent is 45,000.", "In Q1, says lease-2024.txt, the rent is Rs.45,000."),
+        ("A loan of Rs 1,50,000", "The loan is 150,000."),
+        ("Due 31.12.2026", "It is due on 31 December 2026."),
     ],
 )
 def test_a_number_that_is_there_is_not_reported_missing(passage: str, said: str) -> None:

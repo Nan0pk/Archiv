@@ -12,7 +12,8 @@
   its appendix. Both mark a statement that has no source, and a number that the cited passage
   does not contain. Those marks find some mistakes, not all: a wrong statement without a
   number, or with a number that is also in the passage, is not noticed. Of a long page only
-  the relevant part is sent, but the number is looked for in the whole page.
+  the relevant part is sent, but the number is looked for in the whole page. In a table
+  without headings, an amount such as "Rs 4500" in the first row can pass as the cell's own.
 - Compare the passage with the answer before you rely on it.
 
 ## Diagnostics export

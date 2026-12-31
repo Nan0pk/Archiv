@@ -239,6 +239,14 @@ def test_a_picture_inside_a_zip_reaches_an_existing_picture_index(tmp_path: Path
     assert names == {"first.png", "second.png"}
 
 
+def test_a_cut_off_office_file_is_named_in_plain_words(tmp_path: Path) -> None:
+    whole = _zip_bytes({"word/document.xml": b"x" * 500})
+    archive = _write(tmp_path / "a.zip", _zip_bytes({"b.docx": whole[:-60], "c.txt": b"c"}))
+    added = _run("add", archive, "--home", tmp_path / "home")
+
+    assert "  a.zip/b.docx: the file is damaged: a part of it is missing" in added.stdout
+
+
 def test_a_picture_that_is_too_large_is_left_out_and_named(tmp_path: Path) -> None:
     buffer = io.BytesIO()
     Image.new("1", (10_000, 9_000)).save(buffer, "PNG")

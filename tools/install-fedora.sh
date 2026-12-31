@@ -206,10 +206,13 @@ mkdir -p "$VERSION_DIR" "$BIN_DIR"
 python3 -m venv "$VERSION_DIR"
 "$VERSION_DIR/bin/python" -m pip install --upgrade pip
 "$VERSION_DIR/bin/python" -m pip install "$SOURCE_DIR"
+"$VERSION_DIR/bin/archiv" doctor --json >/dev/null || {
+  echo "The new copy of Archiv does not run, so it was not put to use." >&2
+  exit 1
+}
 ln -sfn "$VERSION_DIR" "$PREFIX/current"
 ln -sfn "$PREFIX/current/bin/archiv" "$BIN_DIR/archiv"
 ln -sfn "$PREFIX/current/bin/archiv-mcp" "$BIN_DIR/archiv-mcp"
-"$BIN_DIR/archiv" doctor --json >/dev/null
 rm -rf "$PREVIOUS_DIR"
 
 python3 - "$PREFIX/install.json" "$VERSION" "$SOURCE_COMMIT" \
