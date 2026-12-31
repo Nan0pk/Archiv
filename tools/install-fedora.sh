@@ -108,10 +108,16 @@ PY
 PREFIX=$(python3 -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$PREFIX")
 BIN_DIR=$(python3 -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$BIN_DIR")
 TEMP_DIR=""
+PREVIOUS_DIR=""
 SOURCE_COMMIT="local-source"
 SOURCE_ARCHIVE_SHA256="not-applicable"
 
 cleanup() {
+  if [[ -n "$PREVIOUS_DIR" && -d "$PREVIOUS_DIR" ]]; then
+    rm -rf "$VERSION_DIR"
+    mv "$PREVIOUS_DIR" "$VERSION_DIR"
+    echo "The installation did not finish. The version you had is still in place." >&2
+  fi
   if [[ -n "$TEMP_DIR" ]]; then
     rm -rf "$TEMP_DIR"
   fi
@@ -190,6 +196,11 @@ PY
 }
 
 VERSION_DIR="$PREFIX/versions/$VERSION"
+# Installing the same version again: keep the working copy until the new one runs.
+PREVIOUS_DIR="$VERSION_DIR.previous"
+if [[ -d "$VERSION_DIR" && ! -d "$PREVIOUS_DIR" ]]; then
+  mv "$VERSION_DIR" "$PREVIOUS_DIR"
+fi
 rm -rf "$VERSION_DIR"
 mkdir -p "$VERSION_DIR" "$BIN_DIR"
 python3 -m venv "$VERSION_DIR"
@@ -198,6 +209,8 @@ python3 -m venv "$VERSION_DIR"
 ln -sfn "$VERSION_DIR" "$PREFIX/current"
 ln -sfn "$PREFIX/current/bin/archiv" "$BIN_DIR/archiv"
 ln -sfn "$PREFIX/current/bin/archiv-mcp" "$BIN_DIR/archiv-mcp"
+"$BIN_DIR/archiv" doctor --json >/dev/null
+rm -rf "$PREVIOUS_DIR"
 
 python3 - "$PREFIX/install.json" "$VERSION" "$SOURCE_COMMIT" \
   "$SOURCE_ARCHIVE_SHA256" "$BIN_DIR" <<'PY'
@@ -216,8 +229,6 @@ payload = {
 path.parent.mkdir(parents=True, exist_ok=True)
 path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-
-"$BIN_DIR/archiv" doctor --json >/dev/null
 
 echo "Archiv $VERSION installed."
 echo "Source commit: $SOURCE_COMMIT"

@@ -110,6 +110,30 @@ def test_fedora_installer_local_source_and_upgrade(tmp_path: Path) -> None:
     assert current_symlink.resolve() == (prefix / "versions" / ARCHIV_VERSION).resolve()
 
 
+def test_a_failed_install_keeps_the_version_you_had(tmp_path: Path) -> None:
+    installed = tmp_path / "archiv-alpha" / "versions" / "9.9.9"
+    installed.mkdir(parents=True)
+    (installed / "marker.txt").write_text("working copy", encoding="utf-8")
+    broken = tmp_path / "broken-source"
+    broken.mkdir()
+    (broken / "pyproject.toml").write_text(
+        '[project]\nname = "archiv-core"\nversion = "9.9.9"\n[build-system]\nrequires = "wrong"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--source", str(broken), "--skip-system-packages"]
+        + ["--prefix", str(tmp_path / "archiv-alpha"), "--bin-dir", str(tmp_path / "bin")],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode != 0
+    assert "The version you had is still in place" in result.stderr
+    assert (installed / "marker.txt").read_text(encoding="utf-8") == "working copy"
+    assert [path.name for path in installed.parent.iterdir()] == ["9.9.9"]
+
+
 def _requested_urls(tmp_path: Path, ref: str) -> list[str]:
     """Run the installer with a stand-in curl that records each URL and then fails."""
     bin_dir = tmp_path / "fake-bin"
