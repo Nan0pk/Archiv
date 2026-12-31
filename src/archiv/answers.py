@@ -3,7 +3,7 @@
 Archiv can check that a cited passage exists and is unchanged. It cannot check that the
 passage says what the model claims. So `ask` and `report` show the passage beside the
 statement, and point out what a program can notice: a statement without a source, or a
-number that the cited passage does not contain.
+number that is not found in the cited passage.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _GROUPED = re.compile(r"\d{1,3}(,\d{3})+(\.\d+)?|\d{1,2}(,\d{2})*,\d{3}(\.\d+)?")  # 1,50,000.50
 _DECIMAL_COMMA = re.compile(r"\d{1,3}(\.\d{3})+(,\d+)?|\d+,\d{1,2}")  # 4.500,00
 _PART_OF_A_NAME = re.compile(r"(?<=[^\W\d_])\d{1,2}(?![.,]?\d)")  # "Q1", but not "Rs4500"
-_HEADING = re.compile(r"[^\W\d_]|(19|20)\d\d$")  # "Budget 2026" or "2026", but not "4500 GBP"
+_HEADING = re.compile(r"[^\W\d_]|(19|20)\d\d(?![\d.,])")  # "Budget 2026" or "2025/26", not "20000"
 _UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -184,6 +184,6 @@ def things_to_check(said: Iterable[Statement], passages: Mapping[str, SearchResu
         cited = _values_in("\n".join(_checked_text(i, passages) for i in statement.citation_ids))
         missing = [number for number in statement.numbers if _value(number) not in cited]
         if missing:
-            numbers = " or ".join(dict.fromkeys(missing))
-            remarks.append(f"The cited passage does not contain {numbers}: {quoted}")
+            numbers = " and ".join(dict.fromkeys(missing))
+            remarks.append(f"Not found in the cited passage: {numbers}. See {quoted}")
     return remarks

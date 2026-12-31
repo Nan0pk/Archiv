@@ -134,7 +134,7 @@ def test_statements_without_a_source_are_marked_in_the_report(
     assert "The roof leaks. (2) [1]" in text
     assert "The tenant was evicted. (no source given)" in text
     assert 'No source given for "The tenant was evicted."' in text
-    assert 'The cited passage does not contain 9,000: "Repairs cost 9,000."' in text
+    assert 'Not found in the cited passage: 9,000. See "Repairs cost 9,000."' in text
 
 
 def test_a_report_names_everything_that_was_sent_to_the_model(
@@ -168,7 +168,7 @@ def test_a_cell_in_a_report_is_shown_with_its_row(
 
     rows = "row 1: A item | B cost\nrow 2: A roof finding | B 1200"
     assert f"Its row, as sent to the model:\n{rows}" in text
-    assert 'The cited passage does not contain 4500: "The roof costs 4500."' in text
+    assert 'Not found in the cited passage: 4500. See "The roof costs 4500."' in text
 
 
 def test_a_changed_model_report_no_longer_passes(

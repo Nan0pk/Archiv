@@ -23,8 +23,8 @@
 - `ask` and `report` say plainly what was checked: that a cited passage exists and is
   unchanged, not that it says what the answer says. `ask` prints the cited passage under the
   answer; a report has it in its appendix. For a table cell, both show the part of its row
-  that was sent. They mark a statement without a source and point out a number that the cited
-  passage does not contain. Passages the model did not cite are no longer listed as "Verified
+  that was sent. They mark a statement without a source, and a number that Archiv did not find
+  in the cited passage. Passages the model did not cite are no longer listed as "Verified
   Sources", but both still name everything that was sent. A label or a heading typed by the
   model itself can no longer pass for one of Archiv's.
 - `report --deterministic` finds a request in ordinary words, not only an exact phrase.
@@ -101,8 +101,9 @@
 - Without Tk, `archiv ui` says the desktop app needs it, and how to install it on Fedora,
   instead of naming the maintainers' test console.
 - `archiv restore` says that a backup is damaged, instead of showing a crash report.
-- The installer puts a new copy to use only after it has run. Before, installing the same
-  version again deleted the working program first, so a failed download left you without one.
+- The installer switches to a new version only after that version has run. When installing
+  the same version again fails, it puts the old copy back. Before, that copy was deleted first,
+  so a failed download left you without a working program.
 - Pictures inside a ZIP, tar or PDF now reach an existing picture index. Before, similar-picture
   search missed them until the index was rebuilt.
 

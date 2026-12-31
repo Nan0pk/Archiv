@@ -104,7 +104,7 @@ def test_a_number_that_the_cited_passage_lacks_is_pointed_out() -> None:
     remarks = things_to_check(statements(response, passages)[0], passages)
 
     assert len(remarks) == 1
-    assert "does not contain 5,000 or 14 or 2031" in remarks[0]
+    assert "Not found in the cited passage: 5,000 and 14 and 2031." in remarks[0]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +123,7 @@ def test_a_wrong_number_is_reported(passage: str, said: str) -> None:
     passages = {"CIT-1": _passage(passage, "lease.txt")}
     remarks = things_to_check(statements(_response((said, ["CIT-1"])), passages)[0], passages)
 
-    assert [remark.split(" contain ")[0] for remark in remarks] == ["The cited passage does not"]
+    assert [remark.split(":")[0] for remark in remarks] == ["Not found in the cited passage"]
 
 
 def _cells(**cells: str) -> list[SearchResult]:
@@ -144,16 +144,19 @@ def test_a_cell_is_checked_and_shown_with_its_row() -> None:
     assert "Check These First" not in shown
 
 
-def test_a_number_from_another_row_does_not_count() -> None:
-    cells = _cells(A1="Rent", B1="4500 GBP", A2="Security", B2="1200 GBP")
-    shown = _shown(_response(("Security costs 4500.", ["CIT-4"])), *cells)
+@pytest.mark.parametrize("amount", ["4500 GBP", "20000", "19500", "2050.75", "201500"])
+def test_a_number_from_another_row_does_not_count(amount: str) -> None:
+    cells = _cells(A1="Rent", B1=amount, A2="Security", B2="1200")
+    number = amount.split()[0]
+    shown = _shown(_response((f"Security costs {number}.", ["CIT-4"])), *cells)
 
-    assert "The cited passage does not contain 4500" in shown
-    assert "     row 1: A Rent | B 4500 GBP\n     row 2: A Security | B 1200 GBP\n" in shown
+    assert f"Not found in the cited passage: {number}." in shown
+    assert f"     row 1: A Rent | B {amount}\n     row 2: A Security | B 1200\n" in shown
 
 
-def test_a_year_above_a_column_counts() -> None:
-    cells = _cells(A1="Item", B1="2026", A2="Rent", B2="4500")
+@pytest.mark.parametrize("heading", ["2026", "2026 budget", "Budget 2026", "2026/27"])
+def test_a_year_above_a_column_counts(heading: str) -> None:
+    cells = _cells(A1="Item", B1=heading, A2="Rent", B2="4500")
 
     assert "Check These First" not in _shown(
         _response(("The rent for 2026 is 4500.", ["CIT-4"])), *cells

@@ -9,11 +9,15 @@
   collection, one invented an answer and cited real passages for it in 2 of 8 runs
   ([notes, section 2.2](field-notes-2026-08-24-real-world-corpus-retest.md)).
 - **What helps:** `ask` prints each cited passage beside the answer, and a report has them in
-  its appendix. Both mark a statement that has no source, and a number that the cited passage
-  does not contain. Those marks find some mistakes, not all: a wrong statement without a
-  number, or with a number that is also in the passage, is not noticed. Of a long page only
-  the relevant part is sent, but the number is looked for in the whole page. In a table
-  without headings, an amount such as "Rs 4500" in the first row can pass as the cell's own.
+  its appendix. Both mark a statement that has no source, and a number that Archiv did not
+  find in the cited passage. Those marks find some mistakes, not all: a wrong statement
+  without a number, or with a number that is also in the passage, is not noticed. Of a long
+  page only the relevant part is sent, but the number is looked for in the whole page. In a
+  table without headings, an amount in the first row can pass as the cell's own when it looks
+  like a heading, such as "Rs 4500" or "2000 GBP". One or two digits straight after a letter
+  ("Q1", "EUR15") are not checked.
+- A number can also be marked although it is there in another form: 2026 when the passage
+  says "12.2026", or 450 when a line of data says "Alice,450,200".
 - Compare the passage with the answer before you rely on it.
 
 ## Diagnostics export

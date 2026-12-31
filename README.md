@@ -111,8 +111,8 @@ Run ID: 4cff2c4404a543208b21d7c36aed0528
 
 Compare the two. The passage does not say "to maintain integrity and consistency": the model
 added that. This is why the passage is printed. A statement without a source is marked
-"(no source given)". "Check These First" lists those, and any number that the cited passage does
-not contain.
+"(no source given)". "Check These First" lists those, and numbers that Archiv did not find in the
+cited passage.
 
 ## Install
 
