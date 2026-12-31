@@ -792,7 +792,8 @@ here, so **the repair has not been measured on it**.
 - A number with hyphens or a plus sign (a date, a phone number, a range) is stored the way the
   page shows it. In right-to-left text some programs print `12-05-2024` as `2024-05-12`; that is
   then what is stored. Numbers with only blanks between them are read from right to left, and a
-  sign such as `%` or `$` can end up on the other side of its number.
+  sign such as `%` or `$` can end up on the other side of its number. A minus sign printed after
+  a number (`45000-`) is stored in front of it.
 - A line with both English and right-to-left words has no certain order. Archiv goes by the
   page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
 - Three or more rows of labels and values without lines around them look like two columns, so

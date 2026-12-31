@@ -347,7 +347,8 @@ def _ends_with_colon(words: list[str]) -> bool:
     """Whether the Latin words at the left end of a line finish with a colon."""
 
     label = list(takewhile(lambda word: not has_rtl(word), words))
-    return label[-1].endswith(":")
+    # Empty when the first word is of both kinds, such as a Hebrew prefix joined to "PDF".
+    return bool(label) and label[-1].endswith(":")
 
 
 def is_rtl_page(glyphs: Iterable[Glyph]) -> bool:

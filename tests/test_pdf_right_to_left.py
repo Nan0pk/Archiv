@@ -7,6 +7,8 @@ reader also dropped any word printed across the middle of a page, in every langu
 
 from __future__ import annotations
 
+import random
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from reportlab.pdfgen.canvas import Canvas
 from rtl_pdf_support import Page, Shape, drawn
 
 from archiv.contracts import NormalizedDocument
-from archiv.ingestion import ingest_file, rebuild_derived
+from archiv.ingestion import ingest_file, pdf_rtl, rebuild_derived
 from archiv.ingestion import normalize_pdf as reader
 from archiv.search import rebuild_search_index, search_documents, validate_citation
 
@@ -128,6 +130,50 @@ def test_an_arabic_sentence_in_an_english_document_starts_at_its_right_end(tmp_p
     page.draw([Shape("."), *drawn(words)], x=60, y=600)
 
     assert _lines(page.save(tmp_path / "bilingual.pdf"))[1:] == [" ".join(words) + "."]
+
+
+@pytest.mark.parametrize(
+    ("before", "prefix"),
+    [
+        (["אפשר", "לשלוח", "קובץ", "Word", "או", "לשמור"], "ב-"),
+        (["افتح", "ملف", "Word", "ثم", "احفظه", "بصيغة"], "الـ"),
+    ],
+    ids=["hebrew", "arabic"],
+)
+def test_a_prefix_joined_to_a_latin_word_does_not_stop_the_reading(
+    tmp_path: Path, before: list[str], prefix: str
+) -> None:
+    page = Page()
+    page.draw(
+        [
+            *(Shape(letter) for letter in "PDF"),
+            *(Shape(letter) for letter in reversed(prefix)),
+            Shape(" ", 250),
+            *drawn(before),
+        ],
+        x=60,
+        y=700,
+    )
+
+    assert _lines(page.save(tmp_path / "prefix.pdf")) == [" ".join([*before, f"{prefix}PDF"])]
+
+
+def test_no_mixture_of_letters_stops_the_reading_or_loses_one() -> None:
+    choose = random.Random(20261231)
+    letters = "אבגמشمكی0159۲۵ABcd-+:/.,%$()[]!  "
+    for _ in range(5000):
+        text = "".join(choose.choices(letters, k=choose.randint(1, 14)))
+        line = [
+            {"text": letter, "x0": 6.0 * place, "x1": 6.0 * place + 6, "size": 12.0}
+            for place, letter in enumerate(text)
+        ]
+        for page_rtl in (True, False):
+            read = pdf_rtl.line_text(line, page_rtl=page_rtl)
+            # A bracket may be turned round, which is part of reading from the right.
+            turned = str.maketrans(")]", "([")
+            assert Counter(read.translate(turned).replace(" ", "")) == Counter(
+                text.translate(turned).replace(" ", "")
+            ), text
 
 
 def test_text_in_a_table_outline_but_in_no_cell_is_kept(tmp_path: Path) -> None:
