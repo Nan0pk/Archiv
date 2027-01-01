@@ -45,7 +45,10 @@ FAMILIES: dict[str, tuple[str, str]] = {
         "Scanned pages need Tesseract and Poppler; Urdu and Arabic need the `pdf` add-on, which "
         "the installer includes",
     ),
-    "office-word": ("Word", "Text inside tracked insertions and content controls is not read"),
+    "office-word": (
+        "Word",
+        "Text inside pictures, tracked insertions and content controls is not read",
+    ),
     "legacy-office-word": (
         "Word, old format",
         "No styles, comments, tracked changes or table structure",

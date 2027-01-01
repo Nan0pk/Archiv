@@ -11,7 +11,7 @@ from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
 from archiv.contracts import NormalizedDocument
-from archiv.ingestion import ingest_file
+from archiv.ingestion import ingest_file, visual_ocr
 from archiv.search import rebuild_search_index, search_documents, validate_citation
 
 
@@ -259,3 +259,51 @@ def test_missing_requested_language_skips_without_fabricating_text(
         item.processor == "archiv.visual-ocr" and item.status == "skipped"
         for item in result.processing
     )
+
+
+def _pdf(path: Path, *, typed: int, scanned: int) -> Path:
+    canvas = Canvas(str(path))
+    for number in range(typed):
+        canvas.drawString(72, 700, f"Typed text on page number {number}")
+        canvas.showPage()
+    for _ in range(scanned):
+        canvas.rect(72, 72, 200, 200)
+        canvas.showPage()
+    canvas.save()
+    return path
+
+
+def _read_with_a_limit_of_two(
+    path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, object]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _install_fake_tesseract(bin_dir, marker="SCANNED-MARKER")
+    _install_fake_pdftoppm(bin_dir)
+    _enable_fake_ocr(monkeypatch, bin_dir)
+    monkeypatch.setattr(visual_ocr, "MAX_PDF_PAGES", 2)
+    result = ingest_file(path, home=tmp_path / "home")
+    manifest = Path(result.derived_root) / "ocr" / "status.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))
+
+
+def test_typed_pages_do_not_count_towards_the_scanned_page_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _pdf(tmp_path / "long.pdf", typed=5, scanned=1)
+    manifest = _read_with_a_limit_of_two(path, tmp_path, monkeypatch)
+
+    assert manifest["status"] == "succeeded"
+    assert manifest["pages_processed"] == 1
+    assert manifest["complete"] is True
+
+
+def test_scanned_pages_over_the_limit_are_counted_and_the_rest_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _pdf(tmp_path / "scan.pdf", typed=0, scanned=5)
+    manifest = _read_with_a_limit_of_two(path, tmp_path, monkeypatch)
+
+    assert manifest["pages_processed"] == 2
+    assert manifest["pages_over_limit"] == 3
+    assert manifest["complete"] is False

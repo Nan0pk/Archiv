@@ -31,16 +31,19 @@ Natural-language retrieval remains deterministic and local:
 2. derive a bounded set of literal phrases and meaningful terms;
 3. add fixed concept queries only when the objective contains recognized triggers;
 4. run each variant through the existing validated FTS search primitive;
-5. merge candidates by immutable object SHA-256;
-6. rank sources by deterministic query weights and FTS position;
-7. keep the best sources, up to the evidence limit (a number of documents);
-8. take the best passage of each, then what surrounds it (the rest of a table row with its
+5. look for passages that hold at least two of the meaningful terms, and rank them well above
+   single words, so that one passage with all the words beats a document that has them in
+   unrelated places;
+6. merge candidates by immutable object SHA-256;
+7. rank sources by deterministic query weights and FTS position;
+8. keep the best sources, up to the evidence limit (a number of documents);
+9. take the best passage of each, then what surrounds it (the rest of a table row with its
    column headings, or the lines just before and after a short passage), then further
    matches in the same document, until about 6,000 bytes of text are used. A passage too
    long for its share, such as a whole PDF page, is cut to the part that holds the words
    searched for, with … where something was left out.
 
-The limit in step 8 is there because a model reads only so much at once, and some local
+The limit in step 9 is there because a model reads only so much at once, and some local
 servers cut a longer question short without saying so. Ollama, for one, keeps
 [about 4,000 tokens](https://docs.ollama.com/context-length) on a computer with less than
 24 GB of graphics memory. If a document's best passage does not fit any more, the document

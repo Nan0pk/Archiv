@@ -44,7 +44,13 @@ from archiv.ingestion import (
 from archiv.ingestion.formats import UnsupportedFormatError, suffix_for
 from archiv.ingestion.ledger import now_iso, record_processing
 from archiv.ingestion.summary import IngestionCounts, write_summary
-from archiv.ingestion.visual_ocr import VisualOcrError, pdf_pages_without_text, run_visual_ocr
+from archiv.ingestion.visual_ocr import (
+    MAX_PDF_PAGES,
+    VisualOcrError,
+    pdf_pages_without_text,
+    queue_state,
+    run_visual_ocr,
+)
 from archiv.model_adapter import ModelConfig, load_model_config
 from archiv.search import (
     count_matches,
@@ -110,6 +116,8 @@ def _error_reason(error: Exception) -> str:
 
 
 def _unsupported_reason(path: Path) -> str:
+    if path.name.startswith("~$"):
+        return "a temporary file Office leaves beside an open document, not a document"
     suffix = path.suffix.casefold()
     return f"Archiv does not read {suffix} files" if suffix else "the file has no extension"
 
@@ -165,9 +173,16 @@ def _visual_text_lost(item: ProcessingEvidence, result: IngestionResult) -> str 
             for page in cast(list[object], manifest.get("pages") or [])
             if isinstance(page, dict) and cast(dict[str, object], page).get("status") == "failed"
         ]
-        error = pages[0].get("error") if pages else None
-        why = f" ({error})" if isinstance(error, str) and error else ""
-        return f"{len(pages)} page(s) of pictures or scans could not be read{why}"
+        reasons: list[str] = []
+        if pages:
+            error = pages[0].get("error")
+            why = f" ({error})" if isinstance(error, str) and error else ""
+            reasons.append(f"{len(pages)} page(s) of pictures or scans could not be read{why}")
+        if over := manifest.get("pages_over_limit"):
+            reasons.append(
+                f"{over} scanned page(s) were not read (the limit is {MAX_PDF_PAGES} in one PDF)"
+            )
+        return "; ".join(reasons)
     if item.status not in {"failed", "skipped"}:
         return None
     verb = "could not be read" if item.status == "failed" else "were not read"
@@ -202,6 +217,8 @@ def _lost_text(item: ProcessingEvidence, result: IngestionResult) -> str | None:
         return f"the speech in the recording was not transcribed{detail}"
     if item.processor == "archiv.archive-extract" and item.status == "skipped":
         return "the files inside were not read" + (f" ({item.error})" if item.error else "")
+    if item.processor == "archiv.embedded-pictures":
+        return item.error
     # A duplicate reusing earlier results, or a preview image not drawn: no text is lost.
     return None
 
@@ -1198,6 +1215,9 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
                             started_at=now_iso(),
                             finished_at=now_iso(),
                         )
+                        processed_count += 1
+                    elif queue_state(ocr_run, normalized) == "completed":
+                        update_job(database, digest, proc, state="completed")
                         processed_count += 1
                     elif ocr_run.status == "skipped":
                         update_job(

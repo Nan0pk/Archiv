@@ -1070,3 +1070,24 @@ Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read 
 - A container that was already added is not opened again, so the second `archiv add` reports
   it as a duplicate and does not name the files left out the first time. `archiv add
   --rebuild-derived` opens it again and names them.
+
+## Word files and scanned PDFs already in a library keep what was left out of them
+
+Fixed for files added after the change of 1 January 2027, but not for those already in a library:
+
+- Word text inside text-direction marks (`w:dir`, `w:bdo`) and smart tags (`w:smartTag`, written
+  by older Word versions) was left out without a message
+  ([#333](https://github.com/Nan0pk/Archiv/issues/333)).
+- No scanned page was read in a PDF of more than 250 pages, even when only one page was scanned.
+  The limit of 250 now counts only the scanned pages. In a PDF with more of those, the first 250
+  are read and `archiv add` says how many were not
+  ([#332](https://github.com/Nan0pk/Archiv/issues/332)).
+- `archiv status` counted a PDF with text on every page as a failed queue job
+  ([#335](https://github.com/Nan0pk/Archiv/issues/335)).
+
+Run `archiv add --rebuild-derived` on the folder again to repair them. Citations saved from a file
+whose stored text changes then no longer validate, and have to be made again.
+
+Pictures inside Word files are still not read. `archiv add` now names such a file as only partly
+searchable and says how many pictures it has, without knowing whether they hold any text
+([#334](https://github.com/Nan0pk/Archiv/issues/334)).

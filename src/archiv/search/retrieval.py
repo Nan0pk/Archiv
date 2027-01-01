@@ -267,6 +267,50 @@ def derive_query_variants(objective: str) -> tuple[list[_QuerySpec], list[str], 
     return variants[:24], derived_terms, triggered_concepts
 
 
+_TOGETHER_KIND: Final[str] = "words-together"
+_TOGETHER_WEIGHT: Final[int] = 120
+
+
+def _words_together(
+    terms: list[str], *, home: Path | None, limit: int, checker: CitationChecker
+) -> list[tuple[SearchResult, list[str]]]:
+    """The best passages that hold at least two of the words, each with the words it holds.
+
+    The other searches look for one word or phrase each, and their scores are added up per
+    document. Without this one, a document with the words in unrelated places scores as well as
+    one with a passage that holds them all, and a passage is missed when each of its words is
+    common enough to fill its own search with other passages.
+    """
+
+    if len(terms) < 2:
+        return []
+    literals = ['"' + term.replace('"', '""') + '"' for term in terms]
+    numbers = range(len(terms))
+    holds = ", ".join(
+        f"s.rowid IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?) AS holds_{n}"
+        for n in numbers
+    )
+    two_or_more = " + ".join(f"holds_{n}" for n in numbers)
+    with connect_index(search_index_path(ArchivLayout.resolve(home))) as connection:
+        rows = connection.execute(
+            f"""
+            SELECT s.*, bm25(segments_fts) AS rank, {holds}
+            FROM segments_fts
+            JOIN segments AS s ON s.rowid = segments_fts.rowid
+            WHERE segments_fts MATCH ? AND {two_or_more} >= 2
+            ORDER BY rank, s.segment_id
+            LIMIT ?
+            """,
+            (*literals, " OR ".join(literals), limit),
+        ).fetchall()
+    found: list[tuple[SearchResult, list[str]]] = []
+    for row in rows:
+        result = result_from_row(row)
+        if checker.check(result.citation, result.text).valid:
+            found.append((result, [terms[n] for n in numbers if row[f"holds_{n}"]]))
+    return found
+
+
 _ROW_AWARE_PHRASE_KIND: Final[str] = "row-aware-phrase"
 _ROW_AWARE_PHRASE_WEIGHT: Final[int] = 70
 
@@ -419,6 +463,34 @@ def retrieve_evidence(
             if result_score > source.best_result_score:
                 source.best_result = place
                 source.best_result_score = result_score
+
+    together = _words_together(derived_terms, home=home, limit=per_query_limit, checker=checker)
+    if len(derived_terms) > 1:
+        recorded_variants.append(
+            RetrievalQueryVariant(
+                kind=_TOGETHER_KIND,
+                query=" ".join(derived_terms),
+                weight=_TOGETHER_WEIGHT,
+                result_count=len(together),
+            )
+        )
+    best_together: dict[str, float] = {}
+    for position, (result, words) in enumerate(together):
+        citation = result.citation
+        candidate_segments.add(citation.segment_id)
+        source = sources.setdefault(citation.object_sha256, _SourceCandidate())
+        source.matched_queries.update(words)
+        score = _TOGETHER_WEIGHT * (len(words) - 1) + 1.0 / (position + 1)
+        best_together[citation.object_sha256] = max(
+            best_together.get(citation.object_sha256, 0.0), score
+        )
+        earlier_score, place = source.places.get(citation.segment_id, (0.0, result))
+        source.places[citation.segment_id] = (earlier_score + score, place)
+        if score > source.best_result_score:
+            source.best_result = place
+            source.best_result_score = score
+    for object_sha256, score in best_together.items():
+        sources[object_sha256].score += score
 
     ordered_sources = sorted(
         (source for source in sources.values() if source.best_result is not None),

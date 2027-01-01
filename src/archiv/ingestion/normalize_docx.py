@@ -8,8 +8,9 @@ locator that says where in the document it came from.
 
 ``python-docx`` still opens and validates the package and resolves sections, styles
 and relationships. The XML of each part is then read with the standard library, and
-paragraph text follows exactly the rules ``python-docx`` uses for ``Paragraph.text``,
-so body text is unchanged from the paragraphs-only reader.
+paragraph text follows the rules ``python-docx`` uses for ``Paragraph.text``, plus the
+runs in text-direction and smart-tag wrappers,
+so other body text is unchanged from the paragraphs-only reader.
 
 Body paragraph numbering is also unchanged: ``paragraph`` is the 1-based position
 among paragraphs directly in the body, counting empty ones, so "paragraph N" still
@@ -50,6 +51,10 @@ MAX_XML_NODES = 5_000_000
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+# Elements that only wrap ordinary visible runs: a link, a text direction, and the marks older
+# Word versions put around names and dates. They can hold one another.
+_TEXT_WRAPPERS = {f"{{{W}}}{name}" for name in ("hyperlink", "dir", "bdo", "smartTag")}
 
 _HEADING_STYLE = re.compile(r"^Heading ([1-9])$")
 _NOTE_ID = re.compile(r"-?[0-9]{1,9}")
@@ -102,19 +107,22 @@ def _run_text(run: ElementTree.Element) -> str:
 
 
 def _paragraph_text(paragraph: ElementTree.Element) -> str:
-    """The same text ``python-docx`` gives for ``Paragraph.text``.
+    """The visible text of the paragraph's runs, in order.
 
-    That is the direct runs of the paragraph plus the runs directly inside its
-    hyperlinks, in order. Text inside tracked insertions, content controls and fields
-    that are not plain runs is not included, exactly as before this reader existed.
+    That is what ``python-docx`` gives for ``Paragraph.text`` (the direct runs and those in
+    hyperlinks), plus the runs inside ``_TEXT_WRAPPERS``, which ``python-docx`` leaves out.
+    Text inside tracked insertions, content controls and fields that are not plain runs is
+    not included.
     """
 
     parts: list[str] = []
-    for child in paragraph:
+    waiting = list(reversed(paragraph))
+    while waiting:
+        child = waiting.pop()
         if child.tag == _w("r"):
             parts.append(_run_text(child))
-        elif child.tag == _w("hyperlink"):
-            parts.extend(_run_text(run) for run in child if run.tag == _w("r"))
+        elif child.tag in _TEXT_WRAPPERS:
+            waiting.extend(reversed(child))
     return "".join(parts)
 
 
@@ -380,6 +388,25 @@ def _notes(
     return segments, tables
 
 
+def _picture_count(document_part: Part) -> int:
+    """How many different embedded pictures the body, headers, footers and notes use."""
+
+    stories = {RT.HEADER, RT.FOOTER, RT.FOOTNOTES, RT.ENDNOTES, RT.COMMENTS}
+    parts = [document_part] + [
+        rel.target_part
+        for rel in document_part.rels.values()
+        if rel.reltype in stories and not rel.is_external
+    ]
+    return len(
+        {
+            str(rel.target_part.partname)
+            for part in parts
+            for rel in part.rels.values()
+            if rel.reltype == RT.IMAGE and not rel.is_external
+        }
+    )
+
+
 def normalize_docx(
     path: Path,
     digest: str,
@@ -426,5 +453,6 @@ def normalize_docx(
             "paragraphs": body_paragraphs,
             "tables": body_tables,
             "table_cells": budget.used,
+            "pictures": _picture_count(document_part),
         },
     )

@@ -139,3 +139,43 @@ def test_passages_come_document_by_document_in_reading_order(tmp_path: Path) -> 
     for name in set(documents):
         indexes = [index for document, index in places if document == name]
         assert indexes == sorted(indexes)
+
+
+def _scattered_words(tmp_path: Path) -> Path:
+    """Sixty documents hold the three words in unrelated places; one holds them together."""
+    files = {
+        f"decoy-{number:02}.txt": (
+            f"The amber marker {number}.\n\n{FILLER}\n\nThe basalt marker {number}.\n\n"
+            f"{FILLER}\n\nThe cobalt marker {number}.\n"
+        )
+        for number in range(60)
+    }
+    files["target.txt"] = (
+        "Inspectors recorded that the cobalt valve beside the amber tank was sealed with "
+        "basalt dust before the trial ended.\n"
+    )
+    return _add(tmp_path, files)
+
+
+def test_a_passage_with_all_the_words_beats_documents_that_scatter_them(tmp_path: Path) -> None:
+    home = _scattered_words(tmp_path)
+    for query in (
+        "amber basalt cobalt",
+        "How did the cobalt valve and the amber tank come to have basalt on them?",
+    ):
+        evidence = retrieve_evidence(query, home=home, evidence_limit=8)
+        first = evidence.results[0]
+        assert first.citation.source_name == "target.txt", query
+        assert validate_citation(first.citation, home=home).valid
+        variant = next(
+            item for item in evidence.diagnostics.query_variants if item.kind == "words-together"
+        )
+        assert variant.result_count == 1
+
+
+def test_one_word_has_nothing_to_look_for_together(tmp_path: Path) -> None:
+    home = _scattered_words(tmp_path)
+    evidence = retrieve_evidence("amber", home=home, evidence_limit=8)
+
+    assert evidence.results
+    assert all(item.kind != "words-together" for item in evidence.diagnostics.query_variants)

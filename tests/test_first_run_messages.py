@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import typer
@@ -423,3 +423,75 @@ def _tiny_png() -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (8, 8), "white").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _add_to(library: Path, source: Path) -> str:
+    result = CliRunner().invoke(app, ["add", str(source), "--home", str(library)])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_a_word_file_whose_pictures_were_not_read_is_named(tmp_path: Path) -> None:
+    from docx import Document
+
+    (tmp_path / "picture.png").write_bytes(_tiny_png())
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    for name, pictures in (("plain.docx", 0), ("pictures.docx", 2)):
+        document = Document()
+        document.add_paragraph("Ordinary text.")
+        for _ in range(pictures):  # the same picture twice is stored, and counted, once
+            document.add_picture(str(tmp_path / "picture.png"))
+        document.save(str(folder / name))
+
+    output = _add_to(tmp_path / "library", folder)
+
+    assert "  pictures.docx: 1 picture(s) inside it were not read" in output
+    assert "plain.docx" not in output
+
+
+def test_an_office_lock_file_is_called_what_it_is(tmp_path: Path) -> None:
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "note.md").write_text("A note.", encoding="utf-8")
+    (folder / "~$report.docx").write_bytes(b"x")
+
+    output = _add_to(tmp_path / "library", folder)
+
+    assert "~$report.docx: a temporary file Office leaves beside an open document" in output
+    assert "does not read .docx" not in output
+
+
+def test_status_calls_picture_reading_failed_only_when_a_page_needed_it(tmp_path: Path) -> None:
+    from format_matrix_support import build_blank_pdf, build_pdf
+
+    for name, content, failed in (("typed", build_pdf(), 0), ("scan", build_blank_pdf(), 1)):
+        path = tmp_path / f"{name}.pdf"
+        path.write_bytes(content)
+        library = tmp_path / name
+        _add_to(library, path)
+        status = CliRunner().invoke(app, ["status", "--home", str(library)])
+        # Picture reading is off in tests, so a page without text stays unread.
+        assert f"{1 - failed} completed, {failed} failed" in status.output, status.output
+
+
+def test_add_says_how_many_scanned_pages_were_over_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from archiv import user_cli
+    from archiv.contracts import ProcessingEvidence
+
+    manifest = tmp_path / "status.json"
+    manifest.write_text(
+        json.dumps({"source_kind": "pdf", "complete": False, "pages": [], "pages_over_limit": 7}),
+        encoding="utf-8",
+    )
+    item = ProcessingEvidence(
+        processor="archiv.visual-ocr",
+        processor_version="1",
+        status="succeeded",
+        output_kind="visual-ocr-manifest",
+        output_path=str(manifest),
+    )
+    words = user_cli._visual_text_lost(item, cast(Any, None))  # pyright: ignore[reportPrivateUsage]
+    assert words == "7 scanned page(s) were not read (the limit is 250 in one PDF)"
