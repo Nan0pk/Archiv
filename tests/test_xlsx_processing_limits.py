@@ -280,6 +280,24 @@ def test_oversized_response_is_reported_as_a_resource_limit(
         normalize(path, sha256_file(path))
 
 
+def test_a_long_error_trace_cannot_hide_that_the_result_was_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reason is the last line. Newer Python versions and deep install folders make the
+    # lines before it longer.
+    path = _workbook(tmp_path / "trace.xlsx")
+    monkeypatch.setattr(
+        xlsx_process,
+        "_WORKER_BOOTSTRAP",
+        "import errno, sys\n"
+        'sys.stderr.write("trace line\\n" * 200)\n'
+        'raise OSError(errno.EFBIG, "File too large")\n',
+    )
+
+    with pytest.raises(NativeResourceLimitError, match="response size limit exceeded"):
+        normalize(path, sha256_file(path))
+
+
 @pytest.mark.parametrize("unbuffered", ("1", None))
 def test_a_real_result_that_is_too_large_is_not_called_damaged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unbuffered: str | None

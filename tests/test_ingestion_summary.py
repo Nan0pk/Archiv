@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from archiv.cli import app
 from archiv.ingestion.summary import IngestionCounts, validate_summary, write_summary
+from archiv.storage.layout import ArchivLayout
 
 
 def test_summary_contract_is_aggregate_only_and_private(tmp_path: Path) -> None:
@@ -93,3 +94,11 @@ def test_add_exports_malformed_failures_even_when_nothing_is_ingested(tmp_path: 
     assert result.exit_code == 1
     assert validate_summary(summary).counts == IngestionCounts(failed=1)
     assert "malformed.txt" not in summary.read_text(encoding="utf-8")
+
+
+def test_a_command_without_a_library_uses_a_temporary_one(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Tests that name no library once wrote to the real one of whoever ran them."""
+
+    assert ArchivLayout.resolve().root.is_relative_to(tmp_path_factory.getbasetemp().resolve())
