@@ -1081,7 +1081,8 @@ Fixed for files added after the change of 1 January 2027, but not for those alre
 - No scanned page was read in a PDF of more than 250 pages, even when only one page was scanned.
   The limit of 250 now counts only the scanned pages. In a PDF with more of those, the first 250
   are read and `archiv add` says how many were not
-  ([#332](https://github.com/Nan0pk/Archiv/issues/332)).
+  ([#332](https://github.com/Nan0pk/Archiv/issues/332)). Reading that many takes time: about
+  eight minutes for 250 scanned pages in one test.
 - `archiv status` counted a PDF with text on every page as a failed queue job
   ([#335](https://github.com/Nan0pk/Archiv/issues/335)).
 
