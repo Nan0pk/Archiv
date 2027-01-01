@@ -102,7 +102,7 @@ The first implementation enforces:
 
 - 200 MiB maximum source/image size for OCR processing;
 - 80 million maximum pixels per image or rendered page;
-- 250 maximum PDF pages for OCR fallback;
+- 250 pages without a text layer read per PDF. Pages with text do not count, and `archiv add` says how many pages over the limit were not read;
 - 60 seconds per page for rendering and recognition;
 - 200 DPI PDF rendering;
 - two OpenMP worker threads unless the environment already provides a limit.

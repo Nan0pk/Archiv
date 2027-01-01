@@ -1070,3 +1070,36 @@ Archiv held Typer below 0.29 until `src/archiv/ui/console_schema.py` could read 
 - A container that was already added is not opened again, so the second `archiv add` reports
   it as a duplicate and does not name the files left out the first time. `archiv add
   --rebuild-derived` opens it again and names them.
+
+## Word files and scanned PDFs already in a library keep what was left out of them
+
+Fixed for files added after the change of 1 January 2027, but not for those already in a library:
+
+- Word text inside text-direction marks (`w:dir`, `w:bdo`) and smart tags (`w:smartTag`, written
+  by older Word versions) was left out without a message
+  ([#333](https://github.com/Nan0pk/Archiv/issues/333)).
+- No scanned page was read in a PDF of more than 250 pages, even when only one page was scanned.
+  The limit of 250 now counts only the scanned pages. In a PDF with more of those, the first 250
+  are read and `archiv add` says how many were not
+  ([#332](https://github.com/Nan0pk/Archiv/issues/332)). Reading that many takes time: about
+  eight minutes for 250 scanned pages in one test.
+- `archiv status` counted a PDF with text on every page as a failed queue job
+  ([#335](https://github.com/Nan0pk/Archiv/issues/335)).
+
+Run `archiv add --rebuild-derived` on the folder again to repair them. Citations saved from a file
+whose stored text changes then no longer validate, and have to be made again.
+
+Pictures inside Word files are still not read. `archiv add` now names such a file as only partly
+searchable and says how many pictures it has, without knowing whether they hold any text
+([#334](https://github.com/Nan0pk/Archiv/issues/334)).
+
+## Which passages are chosen for a question can still be wrong
+
+- Words in a few short neighbouring paragraphs count as standing together, even when the
+  paragraphs are about different things. Files like that can push out the one file with the
+  answer when it holds fewer of the words.
+- A row of a CSV file is one line of text among others, not a table row, and can lose to
+  sentences that hold the same words.
+- Questions of very common words take longer and need more memory than before 1 January 2027: on
+  200,000 generated passages, 3.2 s against 1.7 s for eight such words, 1.1 s against 0.45 s for
+  one such word with two rarer ones, and 340 MB against 139 MB at most.

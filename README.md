@@ -192,7 +192,7 @@ More in [search and citations](docs/search.md).
 | --- | --- | --- | --- | --- |
 | Plain text | `.txt` `.md` | ✅ Full | Read directly | A citation points to a line |
 | PDF | `.pdf` | ✅ Full | Read directly | Scanned pages need Tesseract and Poppler; Urdu and Arabic need the `pdf` add-on, which the installer includes |
-| Word | `.docx` | ✅ Full | Read directly | Text inside tracked insertions and content controls is not read |
+| Word | `.docx` | ✅ Full | Read directly | Text inside pictures, tracked insertions and content controls is not read |
 | Word, old format | `.doc` | 🟡 Partial | Read directly | No styles, comments, tracked changes or table structure |
 | Rich Text Format | `.rtf` | 🟡 Partial | Read directly | Headers, footers, footnotes and tables are dropped |
 | Excel | `.xlsx` | 🟡 Partial | Read directly | Charts, images, comments and pivot state are not read |

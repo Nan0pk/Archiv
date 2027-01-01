@@ -707,9 +707,6 @@ def run_visual_ocr(
             manifest.update({"status": "failed", "reason": str(error)})
             return _finish(root, manifest, [], error=str(error))
         manifest.update({"pdf_pages": page_count, "pages_requiring_ocr": empty_pages})
-        if page_count > MAX_PDF_PAGES:
-            manifest["reason"] = f"PDF exceeds OCR page limit of {MAX_PDF_PAGES} pages"
-            return _finish(root, manifest, [])
         if not empty_pages:
             manifest["reason"] = "native text is available for every PDF page"
             return _finish(root, manifest, [])
@@ -747,7 +744,15 @@ def run_visual_ocr(
                     "render_dpi": RENDER_DPI,
                 }
             )
-        for page in empty_pages:
+        # Rendering is the expensive part, so the limit counts the pages that need it.
+        pages_over_limit = len(empty_pages[MAX_PDF_PAGES:])
+        if pages_over_limit:
+            manifest["pages_over_limit"] = pages_over_limit
+            warnings.append(
+                f"{pages_over_limit} page(s) not read: over the limit of {MAX_PDF_PAGES} "
+                "scanned pages in one PDF"
+            )
+        for page in empty_pages[:MAX_PDF_PAGES]:
             try:
                 image, render = _render_pdf_page(
                     original,
@@ -857,7 +862,7 @@ def run_visual_ocr(
     manifest.update(
         {
             "status": "succeeded" if completed else "failed",
-            "complete": failed == 0,
+            "complete": failed == 0 and not manifest.get("pages_over_limit"),
             "pages_processed": completed,
             "segments": len(segments),
             "pages": pages,
@@ -871,4 +876,18 @@ def run_visual_ocr(
     return _finish(root, manifest, segments)
 
 
-__all__ = ["VisualOcrRun", "run_visual_ocr"]
+def queue_state(run: VisualOcrRun, normalized: NormalizedDocument) -> str:
+    """The queue state for a finished run: "failed" only when something was left unread."""
+
+    if run.status == "succeeded":
+        return "completed"
+    if run.status == "skipped" and normalized.kind == "pdf":
+        try:
+            if not pdf_pages_without_text(normalized)[1]:
+                return "completed"  # every page has its own text, so there was nothing to do
+        except VisualOcrError:
+            pass
+    return "failed"
+
+
+__all__ = ["VisualOcrRun", "queue_state", "run_visual_ocr"]

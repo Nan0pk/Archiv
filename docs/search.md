@@ -31,16 +31,20 @@ Natural-language retrieval remains deterministic and local:
 2. derive a bounded set of literal phrases and meaningful terms;
 3. add fixed concept queries only when the objective contains recognized triggers;
 4. run each variant through the existing validated FTS search primitive;
-5. merge candidates by immutable object SHA-256;
-6. rank sources by deterministic query weights and FTS position;
-7. keep the best sources, up to the evidence limit (a number of documents);
-8. take the best passage of each, then what surrounds it (the rest of a table row with its
+5. look for places that hold at least two of the meaningful terms: one passage, one table row,
+   or a few neighbouring lines (each under 400 bytes). Each further term held there counts for more than a term found
+   on its own, so a document that holds the terms together normally ranks above one that has
+   the same terms in unrelated places;
+6. merge candidates by immutable object SHA-256;
+7. rank sources by deterministic query weights and FTS position;
+8. keep the best sources, up to the evidence limit (a number of documents);
+9. take the best passage of each, then what surrounds it (the rest of a table row with its
    column headings, or the lines just before and after a short passage), then further
    matches in the same document, until about 6,000 bytes of text are used. A passage too
    long for its share, such as a whole PDF page, is cut to the part that holds the words
    searched for, with … where something was left out.
 
-The limit in step 8 is there because a model reads only so much at once, and some local
+The limit in step 9 is there because a model reads only so much at once, and some local
 servers cut a longer question short without saying so. Ollama, for one, keeps
 [about 4,000 tokens](https://docs.ollama.com/context-length) on a computer with less than
 24 GB of graphics memory. If a document's best passage does not fit any more, the document
@@ -48,7 +52,7 @@ is left out: `--explain-retrieval` names it and `sources_left_out` records it. E
 that is sent has its own citation, checked like any other. A citation is always for the whole
 passage, also when only a part was sent.
 
-The strategy performs no model query rewriting, embeddings, vector search, network call, download, or background service. The current strategy identifier is `deterministic-literal-expansion-v2`.
+The strategy performs no model query rewriting, embeddings, vector search, network call, download, or background service. The current strategy identifier is `deterministic-literal-expansion-v3`.
 
 `--explain-retrieval` shows the local strategy, derived terms, triggered concepts, candidate count, and each selected passage with its native locator, whether it matched or stands next to a match, and its document's score. Machine-readable ask and task evidence records the same versioned decision in `retrieval.json` and the terminal result contract.
 

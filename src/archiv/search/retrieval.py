@@ -8,7 +8,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, NamedTuple, cast
 
 from archiv.contracts import (
     EvidenceRetrieval,
@@ -18,7 +18,13 @@ from archiv.contracts import (
     SearchResult,
 )
 from archiv.search.cells import cell_position
-from archiv.search.evidence import result_from_row, select_passages
+from archiv.search.evidence import (
+    LONG_PASSAGE_BYTES,
+    NEARBY_LINES,
+    PLACES_PER_DOCUMENT,
+    result_from_row,
+    select_passages,
+)
 from archiv.search.index import search_index_path
 from archiv.search.schema import connect_index
 from archiv.search.service import CitationChecker, search_documents
@@ -35,34 +41,61 @@ _STOPWORDS: Final[frozenset[str]] = frozenset(
         "all",
         "an",
         "and",
+        "any",
         "are",
         "as",
         "at",
         "be",
+        "because",
         "been",
+        "between",
         "by",
+        "could",
+        "did",
         "do",
         "does",
+        "during",
         "for",
         "from",
-        "have",
+        "had",
         "has",
+        "have",
+        "he",
+        "her",
+        "his",
         "how",
+        "if",
         "in",
         "into",
         "is",
         "it",
+        "its",
         "made",
+        "many",
+        "me",
+        "much",
+        "my",
         "of",
         "on",
         "or",
+        "our",
         "prepare",
+        "she",
+        "should",
+        "than",
         "that",
         "the",
         "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
         "this",
+        "those",
         "to",
         "was",
+        "we",
         "were",
         "what",
         "when",
@@ -71,6 +104,9 @@ _STOPWORDS: Final[frozenset[str]] = frozenset(
         "who",
         "why",
         "with",
+        "would",
+        "you",
+        "your",
     }
 )
 _GENERIC_TERMS: Final[frozenset[str]] = frozenset(
@@ -94,6 +130,9 @@ _GENERIC_TERMS: Final[frozenset[str]] = frozenset(
         "work",
     }
 )
+
+
+_WORD_WEIGHT: Final[int] = 60
 
 
 @dataclass(frozen=True)
@@ -247,7 +286,7 @@ def derive_query_variants(objective: str) -> tuple[list[_QuerySpec], list[str], 
         if len(derived_terms) == 8:
             break
     for term in derived_terms:
-        _append_variant(variants, seen, kind="derived-term", query=term, weight=60)
+        _append_variant(variants, seen, kind="derived-term", query=term, weight=_WORD_WEIGHT)
 
     token_set = set(tokens)
     triggered_concepts: list[str] = []
@@ -265,6 +304,137 @@ def derive_query_variants(objective: str) -> tuple[list[_QuerySpec], list[str], 
             )
 
     return variants[:24], derived_terms, triggered_concepts
+
+
+_TOGETHER_KIND: Final[str] = "words-together"
+_TOGETHER_WEIGHT: Final[int] = 120
+_APART_COST: Final[int] = 30
+
+
+class _Place(NamedTuple):
+    """Somewhere a reader would see several of the words at once."""
+
+    score: float
+    words: list[str]
+    passages: list[tuple[SearchResult, int]]
+    """Its passages that hold any of the words, the best one first, each with how many."""
+
+
+def _table_row(locator_json: str, kind: str) -> str | None:
+    """Which table row a cell is in, or None for a passage that is not a cell."""
+
+    if '"row"' not in locator_json and '"cell"' not in locator_json:
+        return None
+    locator = cast(dict[str, object], json.loads(locator_json))
+    position = cell_position(locator, kind)
+    if position is not None:
+        return f"{position.table}/{position.row}"
+    if "row" not in locator:
+        return None
+    for key in ("column", "hyperlink", "paragraph"):
+        locator.pop(key, None)
+    return json.dumps(locator, sort_keys=True)
+
+
+def _words_together(
+    terms: list[str], *, home: Path | None, limit: int, checker: CitationChecker
+) -> dict[str, list[_Place]]:
+    """The best places that hold at least two of the words, for each of the best documents.
+
+    The other searches look for one word or phrase each, and their scores are added up per
+    document. Without this one, a document with the words in unrelated places scores as well as
+    one that holds them together, and a passage is missed when each of its words is common
+    enough to fill its own search with other passages. A place is one passage, one table row
+    (each of its cells is a passage of its own) or a few short neighbouring lines.
+    """
+
+    if len(terms) < 2:
+        return {}
+    literals = ['"' + term.replace('"', '""') + '"' for term in terms]
+    with connect_index(search_index_path(ArchivLayout.resolve(home))) as connection:
+        held: dict[int, int] = {}
+        rarity: list[float] = []
+        for number, literal in enumerate(literals):
+            matches = connection.execute(
+                "SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?", (literal,)
+            ).fetchall()
+            rarity.append(1.0 / (1 + len(matches)))
+            for (rowid,) in matches:
+                held[rowid] = held.get(rowid, 0) | 1 << number
+
+        places: dict[tuple[int, ...], int] = {}
+        document_of: dict[int, str] = {}
+        table_rows: dict[tuple[str, str], list[int]] = {}
+        lines: list[tuple[str, int, int]] = []
+        for rowid, object_sha256, index, kind, locator_json, size in connection.execute(
+            """
+            SELECT s.rowid, s.object_sha256, s.segment_index, s.kind, s.locator_json,
+                length(CAST(s.text AS BLOB))
+            FROM segments_fts JOIN segments AS s ON s.rowid = segments_fts.rowid
+            WHERE segments_fts MATCH ?
+            """,
+            (" OR ".join(literals),),
+        ):
+            places[(rowid,)] = held[rowid]
+            document_of[rowid] = object_sha256
+            row = _table_row(locator_json, kind)
+            if row is not None:
+                table_rows.setdefault((object_sha256, row), []).append(rowid)
+            elif size < LONG_PASSAGE_BYTES:  # a longer one, such as a whole page, stands alone
+                lines.append((object_sha256, index, rowid))
+        in_rows = [tuple(members) for members in table_rows.values() if len(members) > 1]
+        lines.sort()
+        in_lines: list[tuple[int, ...]] = []
+        for start, (object_sha256, index, rowid) in enumerate(lines):
+            members = [rowid]
+            for other, later, next_rowid in lines[start + 1 : start + 1 + NEARBY_LINES]:
+                if other != object_sha256 or later - index > NEARBY_LINES:
+                    break
+                members.append(next_rowid)
+            if len(members) > 1:
+                in_lines.append(tuple(members))
+        for members in (*in_rows, *in_lines):
+            mask = 0
+            for rowid in members:
+                mask |= held[rowid]
+            places[members] = mask
+
+        apart = set(in_lines)
+        numbers = range(len(terms))
+        ranked = sorted(
+            (
+                -(_TOGETHER_WEIGHT * (mask.bit_count() - 1) - _APART_COST * (members in apart)),
+                -sum(rarity[n] for n in numbers if mask >> n & 1),
+                members,
+            )
+            for members, mask in places.items()
+            if mask.bit_count() > 1
+        )
+
+        found: dict[str, list[_Place]] = {}
+        used: set[int] = set()
+        for cost, _, members in ranked:
+            if not used.isdisjoint(members):
+                continue  # a part of a better place, or overlapping one
+            object_sha256 = document_of[members[0]]
+            in_document = found.get(object_sha256, [])
+            if len(in_document) >= PLACES_PER_DOCUMENT:
+                continue
+            if not in_document and len(found) >= limit:
+                break
+            best_first = sorted(members, key=lambda rowid: (-held[rowid].bit_count(), rowid))
+            passages: list[tuple[SearchResult, int]] = []
+            for rowid in best_first:
+                row = connection.execute(
+                    "SELECT * FROM segments WHERE rowid = ?", (rowid,)
+                ).fetchone()
+                passages.append((result_from_row(row), held[rowid].bit_count()))
+            if not all(checker.check(p.citation, p.text).valid for p, _ in passages):
+                continue
+            used.update(members)
+            words = [terms[n] for n in numbers if any(held[m] >> n & 1 for m in members)]
+            found.setdefault(object_sha256, []).append(_Place(-cost, words, passages))
+    return found
 
 
 _ROW_AWARE_PHRASE_KIND: Final[str] = "row-aware-phrase"
@@ -419,6 +589,34 @@ def retrieve_evidence(
             if result_score > source.best_result_score:
                 source.best_result = place
                 source.best_result_score = result_score
+
+    together = _words_together(derived_terms, home=home, limit=per_query_limit, checker=checker)
+    if len(derived_terms) > 1:
+        recorded_variants.append(
+            RetrievalQueryVariant(
+                kind=_TOGETHER_KIND,
+                query=" ".join(derived_terms),
+                weight=_TOGETHER_WEIGHT,
+                result_count=sum(map(len, together.values())),
+            )
+        )
+    for object_sha256, document_places in together.items():
+        source = sources.setdefault(object_sha256, _SourceCandidate())
+        best = document_places[0]
+        # A word held here counts like one its own search found, which stops at its first hits.
+        not_counted = set(best.words) - source.matched_queries
+        source.score += best.score + _WORD_WEIGHT * len(not_counted)
+        for place in document_places:
+            source.matched_queries.update(place.words)
+            for number, (result, words_held) in enumerate(place.passages):
+                citation = result.citation
+                candidate_segments.add(citation.segment_id)
+                score = place.score if number == 0 else float(_WORD_WEIGHT * words_held)
+                earlier_score, known = source.places.get(citation.segment_id, (0.0, result))
+                source.places[citation.segment_id] = (earlier_score + score, known)
+                if score > source.best_result_score:
+                    source.best_result = known
+                    source.best_result_score = score
 
     ordered_sources = sorted(
         (source for source in sources.values() if source.best_result is not None),

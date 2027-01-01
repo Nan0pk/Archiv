@@ -13,7 +13,7 @@ from archiv.contracts import NormalizedDocument, ProcessingEvidence
 from archiv.hashing import sha256_file
 from archiv.ingestion.ledger import now_iso, record_processing, record_processing_batch
 from archiv.ingestion.normalizers import normalize
-from archiv.ingestion.visual_ocr import VisualOcrRun, run_sandboxed, run_visual_ocr
+from archiv.ingestion.visual_ocr import VisualOcrRun, queue_state, run_sandboxed, run_visual_ocr
 from archiv.storage.database import ArchivDatabase
 from archiv.storage.layout import ArchivLayout
 from archiv.storage.queue import enqueue_job
@@ -127,7 +127,7 @@ def derive_artifacts(
                 digest,
                 "archiv.visual-ocr",
                 "1",
-                "completed" if ocr_run.status == "succeeded" else "failed",
+                queue_state(ocr_run, normalized),
             )
         )
 
@@ -194,6 +194,20 @@ def derive_artifacts(
                 output_path=str(ocr_run.manifest_path),
                 output_sha256=ocr_run.manifest_sha256,
                 error=ocr_run.error,
+            ),
+            started_at=started_at,
+        )
+
+    if pictures := normalized.metadata.get("pictures"):
+        _append(
+            evidence,
+            pending_records,
+            ProcessingEvidence(
+                processor="archiv.embedded-pictures",
+                processor_version="1",
+                status="skipped",
+                output_kind="embedded-pictures",
+                error=f"{pictures} picture(s) inside it were not read",
             ),
             started_at=started_at,
         )

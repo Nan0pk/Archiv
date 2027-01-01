@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterator
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -22,6 +22,7 @@ from docx import Document
 from docx.document import Document as DocxDocument
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
 from docx.shared import Inches
 from docx.text.paragraph import Paragraph
 from openpyxl import Workbook
@@ -1708,3 +1709,31 @@ def test_pptx_decoy_chart_elsewhere_in_the_frame_does_not_replace_the_chart(
         ({"slide": 1, "shape": 1, "chart": 1}, "First chart\nFirst series"),
         ({"slide": 1, "shape": 2, "chart": 2}, "Second chart\nSecond series"),
     ]
+
+
+def test_visible_text_in_direction_and_smart_tag_wrappers_is_read(tmp_path: Path) -> None:
+    def wrap(tag: str, inner: str) -> str:
+        return f"<w:{tag}>{inner}</w:{tag}>"
+
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    inner = (
+        run("one ")
+        + wrap("dir", run("two ") + wrap("smartTag", run("three ")))
+        + wrap("bdo", wrap("hyperlink", run("four ")))
+        + wrap("ins", run("tracked "))
+        + run("five")
+    )
+    document = Document()
+    paragraph = document.add_paragraph()
+    wrapped = cast(list[Any], list(parse_xml(f"<w:p {nsdecls('w')}>{inner}</w:p>")))
+    cast(Any, paragraph)._p.extend(wrapped)
+    path = tmp_path / "wrapped.docx"
+    document.save(str(path))
+
+    normalized = normalize_docx_module.normalize_docx(
+        path, "0" * 64, source_name=path.name, media_type="x/y"
+    )
+
+    assert [segment.text for segment in normalized.segments] == ["one two three four five"]

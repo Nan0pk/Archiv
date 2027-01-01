@@ -159,3 +159,10 @@ def test_ask_and_report_expose_retrieval_explanation_option() -> None:
         assert result.exit_code == 0, result.output
         normalized = "".join(ANSI_ESCAPE.sub("", result.output).split())
         assert "--explain-retrieval" in normalized
+
+
+def test_words_that_only_ask_are_not_searched() -> None:
+    _, terms, _ = derive_query_variants(
+        "How many litres did they pump during the night, and how much would you need?"
+    )
+    assert terms == ["litres", "pump", "night", "need"]
