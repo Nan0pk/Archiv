@@ -15,6 +15,7 @@ The installer:
 - resolves the requested Git ref to an immutable commit SHA;
 - downloads and validates the source archive structure;
 - records the exact commit and downloaded archive SHA-256 in `install.json`;
+- includes the `pdf` add-on, which reads PDFs line by line, with tables, and Urdu and Arabic in reading order;
 - installs into a versioned virtual environment under `~/.local/share/archiv-alpha/versions/`;
 - exposes `archiv` and `archiv-mcp` through `~/.local/bin`;
 - runs `archiv doctor` before reporting success.
@@ -38,7 +39,7 @@ archiv status
 
 `archiv add` accepts one supported file or a directory, preserves each canonical original, creates normalized evidence, and refreshes the FTS5 search index automatically.
 
-`archiv find` performs literal local full-text retrieval and prints readable source names, native locators, and excerpts. Every result is revalidated against the canonical original and normalized evidence before display.
+`archiv find` performs literal local full-text retrieval and prints readable source names, native locators, and excerpts. A phrase that runs over the end of a line is found too, with each line listed. Every result is revalidated against the canonical original and normalized evidence before display.
 
 `archiv source` accepts a lowercase canonical object SHA-256 or an explicit citation selected from a JSON citation, find result, ask result, or report manifest. It independently revalidates the citation, canonical hash, normalized metadata, and bounded storage path before returning a read-only local location. It never executes the source, follows an external symlink, opens a URL, or provides generic filesystem browsing.
 

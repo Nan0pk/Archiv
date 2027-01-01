@@ -89,10 +89,10 @@ If you cannot run these checks where you are working, say so plainly in the pull
 rather than substituting a push for a run. Getting a real checkout is the cheaper fix: the
 venv above installs in about two minutes.
 
-**Known-good baseline** measured on the right-to-left PDF change on top of `d08b87f` (the head
-of `main` after [#326](https://github.com/Nan0pk/Archiv/pull/326)), run as
+**Known-good baseline** measured on the installer's PDF add-on change on top of `9402e97` (the
+head of `main` after [#328](https://github.com/Nan0pk/Archiv/pull/328)), run as
 `PATH="$PWD/.venv/bin:$PATH" pytest -q` with the test files spread over four processes:
-**1,118 passed, 0 failed, 0 skipped** on a machine with LibreOffice, bubblewrap, Tesseract,
+**1,151 passed, 0 failed, 0 skipped** on a machine with LibreOffice, bubblewrap, Tesseract,
 Tk and a display. Without them the tests that need them skip, five of them in
 `tests/test_ppt_libreoffice.py`, as they do in CI (899 passed, 7 skipped on `231b6c2`). The
 `current CoWork compatibility` job checks CoWork-OS `main` and fails again whenever upstream

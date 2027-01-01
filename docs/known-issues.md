@@ -779,7 +779,9 @@ here, so **the repair has not been measured on it**.
   folder again. For a single document, run `archiv rebuild-derived` with its identifier and then
   `archiv rebuild-search-index`; without the second step it still cannot be found. Citations
   saved from the old text of such a PDF then no longer validate, and have to be made again.
-- The Fedora installer does not install the `pdf` add-on. Without it, `pypdf` reads the page:
+- The Fedora installer includes the `pdf` add-on since 31 December 2026. A copy installed before
+  that, or with a plain `pip install`, does not have it: run the installer again, or install
+  `archiv-core[pdf]`. Without it, `pypdf` reads the page:
   display shapes are now replaced there too, but words can be split, joined or misplaced, and
   numbers moved. On the same files 0.00 to 0.89 of the words were right, worst for Nastaliq.
 
@@ -796,10 +798,70 @@ here, so **the repair has not been measured on it**.
   a number (`45000-`) is stored in front of it.
 - A line with both English and right-to-left words has no certain order. Archiv goes by the
   page, the majority of the words and a leading label such as `Owner:`, and can be wrong.
-- Three or more rows of labels and values without lines around them look like two columns, so
-  all the labels are read first and then all the values. English pages have the same fault.
+- Rows of long labels and long values without lines around them can look like two columns, so
+  all the labels are read first and then all the values. Short labels and amounts stay together.
 - A vowel mark placed exactly between two letters may be given to the wrong one of them.
 - Slanted or sideways right-to-left text is still stored backwards.
+
+## The `pdf` add-on read many ordinary pages worse than no add-on (fixed)
+
+Found on 31 December 2026, before the installer included the add-on. Copies that had the add-on
+before then have PDFs stored this way until the rebuild described above.
+
+**What was wrong**
+- An ordinary one-column page was often cut in half: the left halves of its lines were stored
+  first, then the right halves. A page counted as two columns unless one single long word covered
+  its middle.
+- Rows of labels and amounts were taken for two columns, so `Security deposit` and its `90,000`
+  were stored apart. `archiv ask` could then be given the amount of another row.
+- In small or tightly set print, the words of a line were joined into one, which no search finds.
+- One page that the add-on could not read made `archiv add` refuse the whole file.
+
+**What happens now**
+- Two columns are lines that all leave the same gap near the middle of the page, with running
+  text on both sides. A line across that gap, or a label with its amount, stays whole.
+- The gap that separates two words depends on the size of the letters.
+- A page is stored line by line only if at least 95% of the words that `pypdf` finds on it are
+  there. If not, or if the add-on fails on it, it is stored whole, as without the add-on. The
+  stored document lists such pages under `pages_read_without_layout`.
+
+**Measured** on Mozilla's public pdf.js collection, against Poppler's `pdftotext`. Counted were the
+pages on which it gives 30 or more different three-word runs, and copies of one paper were
+counted once: 121 files. Averaged by page and then by file, 0.72 of its
+three-word runs are found with the add-on and 0.70 without; of its words, 0.87 with and without.
+On the runs, 14 files are better by more than 0.05, 8 worse by more than 0.05, and 99 in between.
+Every file of the 1,136 that is read without the add-on is read with it.
+
+**What is still not right**
+- A row with a label and its amount is known by a short label and an amount that is mostly digits,
+  beside another such row or with a very short label. Directly below two columns of text, with no
+  full-width line between, a single row with a longer label, or a value in words, can still be
+  stored apart. In two columns of text, a paragraph whose short last line is mostly digits can still be
+  joined to the line beside it.
+- The 95% check trusts `pypdf`. Where `pypdf` itself reads a page badly, the page is stored whole
+  although line by line would be better. A heading with spaced-out letters can have the same effect;
+  its page is then cited as a whole.
+- In a book's index, short lines of two columns can be stored as one line. Beside a chart or a
+  figure, so can full lines, when the column with the figure has fewer than eight full lines of
+  text and more short ones than that.
+- Line numbers printed in the margin are stored as part of the line.
+- Print made bold by drawing it twice gives doubled letters on a page with right-to-left text.
+- Reading takes longer: a book of 352 pages took 19 seconds instead of 2.
+
+## A phrase over the end of a line was not found (fixed)
+
+Text files, and PDFs read with the `pdf` add-on, are stored line by line, so that a citation
+points to a line. `archiv find` looked inside one line at a time, so a phrase that ran over the
+end of a line was not found. On a made-up one-page lease read this way, 81 of its 106 six-word
+phrases were found; now all are. Each line that holds a part of the phrase is listed as a match of
+its own, with its own citation. The desktop window, `archiv search` and the MCP search tool do the
+same. `archiv ask` and reports do not: they search inside one line at a time. `ask` also sends the
+model the lines around a match.
+
+- A word split by a hyphen at the end of a line is still not found as one word, and a phrase is not
+  found across a line that has no words, such as `-----`.
+- In a library of a million lines, a search for two of the commonest words, such as `of the`,
+  took 2.7 seconds; for rarer words the extra time was too short to notice.
 
 ## Words printed across the middle of a PDF page were dropped (fixed)
 

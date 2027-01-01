@@ -111,15 +111,23 @@
 
 - `archiv find` says when `--limit` cut the list (`Showing 20 of 1,687 matches.`) instead of
   `Found 20 verified match(es)`. With `--json` the same note goes to standard error.
+- `archiv find` also finds a phrase that runs over the end of a line. Each line that holds a part
+  of it is listed with its own citation.
 
 ### PDF reading
 
 - **Urdu, Arabic, Persian and Hebrew PDFs can now be found by typing ordinary words**, with the
   optional `pdf` add-on. Their words used to be stored backwards. PDFs already in your library
   keep the old text until you run `archiv add --rebuild-derived` on their folder again; citations
-  saved from the old text then stop validating. The installer does not include the add-on;
-  without it, these PDFs are still read poorly. What was measured, and what is still not right:
-  `docs/known-issues.md`.
+  saved from the old text then stop validating. What was measured, and what is still
+  not right: `docs/known-issues.md`.
+- **The installer now includes the `pdf` add-on.** PDFs you add from now on are stored line by
+  line, with tables, instead of page by page, so a citation points to the line. PDFs already in
+  your library are not touched until you rebuild them. The installer tells you so when it applies.
+  Adding PDFs takes longer: a book of 352 pages took 19 seconds instead of 2.
+- With the add-on, many ordinary pages were read badly: lines in the wrong order, amounts apart
+  from their labels, words joined, or the whole file refused. That is fixed; rebuild PDFs that
+  were added with the add-on.
 - With the same add-on, a short word printed across the middle of a page was left out in some
   PDFs, in any language. It is kept now. The same rebuild brings back what is missing.
 - pypdf is updated from 7.0.0 to 7.4.2. Some PDFs store bookmark titles and comments as UTF-8

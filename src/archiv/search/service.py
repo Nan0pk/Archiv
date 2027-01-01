@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import cast
 
 from archiv.contracts import Citation, CitationValidation, NormalizedDocument, SearchResult
 from archiv.hashing import sha256_bytes, sha256_file
+from archiv.search.across_lines import rows_across_lines
 from archiv.search.index import search_index_path, segment_id_for
 from archiv.search.schema import connect_index
 from archiv.storage.layout import ArchivLayout
@@ -153,8 +155,12 @@ def search_documents(
     object_sha256: str | None = None,
     limit: int = 20,
     checker: CitationChecker | None = None,
+    across_lines: bool = False,
 ) -> list[SearchResult]:
     """Search literal text and return only independently validated citations.
+
+    With ``across_lines``, a phrase that runs over the end of a line is found too. Each line
+    that holds a part of it is a result of its own, in order, after the ones that hold all of it.
 
     Pass one ``checker`` to every search made for the same question, so a file found by
     several of them is read once rather than once for each match.
@@ -167,8 +173,8 @@ def search_documents(
     if not path.is_file():
         raise FileNotFoundError("search index missing; run rebuild-search-index")
 
-    clauses = ["segments_fts MATCH ?"]
-    parameters: list[str | int] = [_literal_match(query)]
+    clauses = [""]
+    values: list[str] = []
     for column, value in (
         ("source_name", source_name),
         ("media_type", media_type),
@@ -177,23 +183,30 @@ def search_documents(
     ):
         if value is not None:
             clauses.append(f"s.{column} = ?")
-            parameters.append(value)
-    parameters.append(limit)
+            values.append(value)
+    where = " AND ".join(clauses)
 
     statement = f"""
         SELECT s.*, bm25(segments_fts) AS rank
         FROM segments_fts
         JOIN segments AS s ON s.rowid = segments_fts.rowid
-        WHERE {" AND ".join(clauses)}
+        WHERE segments_fts MATCH ? {where}
         ORDER BY rank, s.segment_id
         LIMIT ?
     """
     with connect_index(path) as connection:
-        rows = connection.execute(statement, parameters).fetchall()
+        rows = connection.execute(statement, (_literal_match(query), *values, limit)).fetchall()
+        ranked = [(row, float(row["rank"])) for row in rows]
+        if across_lines and len(rows) < limit:
+            seen = {str(row["segment_id"]) for row in rows}
+            for row in chain.from_iterable(rows_across_lines(connection, query, where, values)):
+                if len(ranked) < limit and str(row["segment_id"]) not in seen:
+                    seen.add(str(row["segment_id"]))
+                    ranked.append((row, 0.0))
 
     checker = checker or CitationChecker(home)
     results: list[SearchResult] = []
-    for row in rows:
+    for row, rank in ranked:
         locator = cast(
             dict[str, object],
             json.loads(str(row["locator_json"])),
@@ -216,22 +229,22 @@ def search_documents(
             raise RuntimeError(
                 "search index contains an invalid citation: " + "; ".join(validation.errors)
             )
-        results.append(SearchResult(text=text, rank=float(row["rank"]), citation=citation))
+        results.append(SearchResult(text=text, rank=rank, citation=citation))
     return results
 
 
 def count_matches(query: str, *, home: Path | None = None) -> int:
-    """How many passages hold the literal text, however many a search would return."""
+    """How many passages hold the literal text, or a part of it that runs over a line end."""
 
     path = search_index_path(ArchivLayout.resolve(home))
     if not path.is_file():
         raise FileNotFoundError("search index missing; run rebuild-search-index")
     with connect_index(path) as connection:
-        row = connection.execute(
-            "SELECT count(*) FROM segments_fts WHERE segments_fts MATCH ?",
-            (_literal_match(query),),
-        ).fetchone()
-    return int(row[0])
+        rows = connection.execute(
+            "SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?", (_literal_match(query),)
+        ).fetchall()
+        across = chain.from_iterable(rows_across_lines(connection, query))
+        return len({int(row["rowid"]) for row in (*rows, *across)})
 
 
 def validate_citation(

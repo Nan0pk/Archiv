@@ -319,6 +319,7 @@ def search_command(
             kind=kind,
             object_sha256=object_sha256,
             limit=limit,
+            across_lines=True,
         )
     except (OSError, RuntimeError, ValueError) as error:
         typer.echo(f"search failed: {type(error).__name__}: {error}", err=True)

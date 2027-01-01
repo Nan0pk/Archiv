@@ -301,20 +301,35 @@ def test_the_right_column_is_read_first_and_the_title_before_both(tmp_path: Path
     for row, (right, left) in enumerate(
         (("پہلا", "چوتھا"), ("دوسرا", "پانچواں"), ("تیسرا", "چھٹا"))
     ):
-        page.draw(drawn([right, "حصہ"]), x=340, y=700 - 20 * row)
+        page.draw(drawn([right, "حصہ", "کرایہ", "دار"]), x=340, y=700 - 20 * row)
         # Baselines of the two columns need not agree.
-        page.draw(drawn([left, "حصہ"]), x=80, y=695 - 20 * row)
+        page.draw(drawn([left, "حصہ", "کرایہ", "دار"]), x=80, y=695 - 20 * row)
 
     segments = _read(page.save(tmp_path / "columns.pdf")).segments
 
     assert [(segment.locator.get("column"), segment.text) for segment in segments] == [
         (None, "معاہدہ کرایہ داری لاہور"),
-        (1, "پہلا حصہ"),
-        (1, "دوسرا حصہ"),
-        (1, "تیسرا حصہ"),
-        (2, "چوتھا حصہ"),
-        (2, "پانچواں حصہ"),
-        (2, "چھٹا حصہ"),
+        (1, "پہلا حصہ کرایہ دار"),
+        (1, "دوسرا حصہ کرایہ دار"),
+        (1, "تیسرا حصہ کرایہ دار"),
+        (2, "چوتھا حصہ کرایہ دار"),
+        (2, "پانچواں حصہ کرایہ دار"),
+        (2, "چھٹا حصہ کرایہ دار"),
+    ]
+
+
+def test_rows_of_labels_and_amounts_stay_whole(tmp_path: Path) -> None:
+    page = Page()
+    for row, (label, amount) in enumerate(
+        (("کرایہ", "45000"), ("ضمانت", "90000"), ("بجلی", "3450"))
+    ):
+        page.draw(drawn([label]), x=480, y=700 - 20 * row)
+        page.draw(drawn([amount]), x=80, y=700 - 20 * row)
+
+    assert [s.text for s in _read(page.save(tmp_path / "rows.pdf")).segments] == [
+        "کرایہ 45000",
+        "ضمانت 90000",
+        "بجلی 3450",
     ]
 
 

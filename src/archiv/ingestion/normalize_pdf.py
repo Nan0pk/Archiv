@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import contextlib
+import re
+import unicodedata
+from itertools import groupby, pairwise
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +23,15 @@ try:
     from pdfplumber.utils.text import extract_words
 except ImportError:  # pragma: no cover
     pdfplumber = extract_words = None
+
+# Two columns: how wide the gap between them must be, in points (between two words it is about
+# 3), how far it may lie from the middle, as a part of the page's width, and how many lines each
+# side must have. ``pdf_rtl.is_column`` says how full those lines must be.
+COLUMN_GAP = 12.0
+COLUMN_OFF_CENTRE = 0.08
+COLUMN_LINES = 2
+# The share of the words pypdf finds on a page that must also be there line by line.
+KEPT_WORDS = 0.95
 
 
 def _extract_outlines(
@@ -148,11 +161,83 @@ def _cluster_words_into_lines(
     return lines
 
 
+def _column_gap(lines: list[list[dict[str, Any]]], page_width: float) -> float:
+    """Where the gap between two columns is: the place near the middle most lines leave free."""
+
+    middle = page_width / 2.0
+    reach = int(page_width * COLUMN_OFF_CENTRE)
+    free = [
+        (float(before["x1"]) + COLUMN_GAP / 2, float(after["x0"]) - COLUMN_GAP / 2)
+        for line in lines
+        for before, after in pairwise(line)
+    ]
+    return max(
+        (middle + step for step in range(-reach, reach + 1)),
+        key=lambda x: (sum(start <= x <= end for start, end in free), -abs(x - middle)),
+    )
+
+
+def _text_width(words: list[dict[str, Any]]) -> float:
+    return sum(float(w["x1"]) - float(w["x0"]) for w in words if pdf_rtl.has_letter(str(w["text"])))
+
+
+def _side(words: list[dict[str, Any]]) -> pdf_rtl.Side:
+    return _text_width(words), " ".join(str(w["text"]) for w in words)
+
+
+def _column_groups(
+    words: list[dict[str, Any]], page_width: float
+) -> list[tuple[int | None, list[dict[str, Any]]]]:
+    """Split a page's words into the blocks to read one after another, with their column.
+
+    Two columns are lines that all leave the same gap near the middle of the page, with running
+    text on both sides. One line across that gap, such as a title or an ordinary full-width
+    line, ends the columns above it. So does a label with its amount, which has to stay whole.
+    """
+
+    lines = _cluster_words_into_lines(words)
+    gap = _column_gap(lines, page_width)
+
+    def sides(line: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        return (
+            [w for w in line if float(w["x1"]) <= gap - COLUMN_GAP / 2],
+            [w for w in line if float(w["x0"]) >= gap + COLUMN_GAP / 2],
+        )
+
+    halves = [sides(line) for line in lines]
+    amounts = pdf_rtl.label_rows(
+        [(_side(left), _side(right)) if left and right else None for left, right in halves],
+        page_width,
+    )
+    whole = [
+        amount or len(left) + len(right) < len(line)
+        for amount, (left, right), line in zip(amounts, halves, lines, strict=True)
+    ]
+
+    groups: list[tuple[int | None, list[dict[str, Any]]]] = []
+    for across, block in groupby(zip(whole, lines, strict=True), key=itemgetter(0)):
+        printed = [line for _, line in block]
+        columns = [
+            [side for side in column if side] for column in zip(*map(sides, printed), strict=True)
+        ]
+        if across or not all(
+            pdf_rtl.is_column([_text_width(side) for side in column], page_width, COLUMN_LINES)
+            for column in columns
+        ):
+            groups.append((None, [w for line in printed for w in line]))
+        else:
+            groups.extend(
+                (number, [w for side in column for w in side])
+                for number, column in enumerate(columns, 1)
+            )
+    return groups
+
+
 def _extract_layout_page_segments(
     page: Any, page_idx: int, table_bboxes: list[tuple[float, float, float, float]]
 ) -> list[NormalizedSegment]:
     """Extract layout-aware text lines with bounding boxes and column sorting."""
-    words = page.extract_words()
+    words = page.extract_words(x_tolerance_ratio=pdf_rtl.WORD_GAP_SHARE)
     if not words:
         return []
 
@@ -167,31 +252,11 @@ def _extract_layout_page_segments(
     if not body_words:
         return []
 
-    # Detect multi-column layout by checking for a central gutter
     page_width = float(getattr(page, "width", 612.0))
-    mid = page_width / 2.0
-    gutter_margin = 15.0
-
-    has_left = any(float(w["x1"]) < mid - gutter_margin for w in body_words)
-    has_right = any(float(w["x0"]) > mid + gutter_margin for w in body_words)
-    crosses_gutter = any(
-        float(w["x0"]) < mid - gutter_margin and float(w["x1"]) > mid + gutter_margin
-        for w in body_words
-    )
-
-    if has_left and has_right and not crosses_gutter:
-        column_groups = [
-            # By its middle, so that a word printed across the middle of the page is kept.
-            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 <= mid],
-            [w for w in body_words if (float(w["x0"]) + float(w["x1"])) / 2 > mid],
-        ]
-    else:
-        column_groups = [body_words]
-
     segments: list[NormalizedSegment] = []
     line_counter = 1
 
-    for col_idx, col_words in enumerate(column_groups, 1):
+    for column, col_words in _column_groups(body_words, page_width):
         lines = _cluster_words_into_lines(col_words)
         for line in lines:
             line_text = " ".join(str(w["text"]) for w in line).strip()
@@ -206,8 +271,8 @@ def _extract_layout_page_segments(
                 "bbox": [round(x0, 2), round(top, 2), round(x1, 2), round(bottom, 2)],
                 "line": line_counter,
             }
-            if len(column_groups) > 1:
-                loc["column"] = col_idx
+            if column is not None:
+                loc["column"] = column
             segments.append(NormalizedSegment(locator=loc, text=line_text))
             line_counter += 1
 
@@ -275,7 +340,7 @@ def _page_text(page: Any) -> str:
 def _table_rows(table: Any) -> list[list[str | None]]:
     """Read a table's cells, with right-to-left cells in reading order."""
 
-    rows: list[list[str | None]] = table.extract()
+    rows: list[list[str | None]] = table.extract(x_tolerance_ratio=pdf_rtl.WORD_GAP_SHARE)
     page_rtl = pdf_rtl.is_rtl_page(table.page.chars)
     for row, texts in zip(table.rows, rows, strict=True):
         for index, box in enumerate(row.cells):
@@ -285,6 +350,73 @@ def _table_rows(table: Any) -> list[list[str | None]]:
                 (glyph for glyph in table.page.chars if _inside(glyph, box)), page_rtl=page_rtl
             )
     return rows
+
+
+def _loses_words(segments: list[NormalizedSegment], plain: str) -> bool:
+    """Whether a page read line by line lacks words that pypdf finds on it.
+
+    pdfplumber cannot read the letters of some fonts, and joins the words of some pages.
+    """
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[^\W\d_]+", unicodedata.normalize("NFKC", text).casefold()))
+
+    expected = words(plain)
+    found = words("\n".join(segment.text for segment in segments))
+    return len(expected & found) < KEPT_WORDS * len(expected)
+
+
+def _read_laid_out_page(
+    page: Any, page_idx: int, pypdf_page: Any
+) -> tuple[list[NormalizedSegment], list[NormalizedTable]] | None:
+    """Read one page with pdfplumber: its table cells, then its lines in reading order.
+
+    Gives None when pypdf reads the page better.
+    """
+
+    segments: list[NormalizedSegment] = []
+    tables: list[NormalizedTable] = []
+    with contextlib.suppress(Exception):
+        pdf_rtl.read_real_text(page)
+
+    found_tables = page.find_tables()
+    for t_idx, raw_tbl in enumerate([_table_rows(table) for table in found_tables], 1):
+        cleaned_rows: list[list[object | None]] = []
+        for r_idx, row in enumerate(raw_tbl, 1):
+            row_cells: list[object | None] = []
+            for c_idx, cell in enumerate(row, 1):
+                val = str(cell).strip() if cell is not None else ""
+                row_cells.append(val if val else None)
+                if val:
+                    locator: dict[str, object] = {
+                        "page": page_idx,
+                        "table_index": t_idx,
+                        "row": r_idx,
+                        "column": c_idx,
+                    }
+                    segments.append(NormalizedSegment(locator=locator, text=val))
+            cleaned_rows.append(row_cells)
+        if cleaned_rows:
+            tables.append(
+                NormalizedTable(locator={"page": page_idx, "table_index": t_idx}, rows=cleaned_rows)
+            )
+
+    text = _page_text(pypdf_page)
+    if pdf_rtl.page_has_rtl(page):
+        cells = [cell for table in found_tables for cell in table.cells]
+        lines = _extract_rtl_page_segments(page, page_idx, cells)
+        # pypdf may give the letters of right-to-left cells backwards, and the cells of a page
+        # with nothing but tables are stored already.
+        if not lines and not (tables and pdf_rtl.has_rtl(text)):
+            return None
+        segments.extend(lines)
+    else:
+        segments.extend(
+            _extract_layout_page_segments(page, page_idx, [t.bbox for t in found_tables])
+        )
+        if (text and not segments) or _loses_words(segments, text):
+            return None
+    return segments, tables
 
 
 def normalize_pdf(
@@ -370,97 +502,41 @@ def normalize_pdf(
 
     # 5. Extract text, layout, coordinates, and tables per page
     plumber_doc = None
+    plumber_pages: list[Any] = []
+    simple_pages: list[int] = []
     if pdfplumber is not None and not (is_encrypted and not unlocked_empty):
         with contextlib.suppress(Exception):
             plumber_doc = pdfplumber.open(path)
+            plumber_pages = plumber_doc.pages
 
     try:
         for page_idx in range(1, page_count + 1):
             pypdf_page = reader.pages[page_idx - 1]
             segments.extend(_extract_annotations(pypdf_page, page_idx))
 
-            page_tables: list[NormalizedTable] = []
-            page_table_bboxes: list[tuple[float, float, float, float]] = []
-            plumber_page = None
-
-            if plumber_doc is not None and page_idx - 1 < len(plumber_doc.pages):
-                plumber_page = plumber_doc.pages[page_idx - 1]
-
-                with contextlib.suppress(Exception):
-                    pdf_rtl.read_real_text(plumber_page)
-
-                # Extract tables with cell coordinates
-                found_tables = plumber_page.find_tables()
-                raw_tables = [_table_rows(table) for table in found_tables]
-                page_table_bboxes.extend(table.bbox for table in found_tables)
-
-                for t_idx, raw_tbl in enumerate(raw_tables, 1):
-                    cleaned_rows: list[list[object | None]] = []
-                    for r_idx, row in enumerate(raw_tbl, 1):
-                        row_cells: list[object | None] = []
-                        for c_idx, cell in enumerate(row, 1):
-                            val = str(cell).strip() if cell is not None else ""
-                            row_cells.append(val if val else None)
-                            if val:
-                                segments.append(
-                                    NormalizedSegment(
-                                        locator={
-                                            "page": page_idx,
-                                            "table_index": t_idx,
-                                            "row": r_idx,
-                                            "column": c_idx,
-                                        },
-                                        text=val,
-                                    )
-                                )
-                        cleaned_rows.append(row_cells)
-                    if cleaned_rows:
-                        table_model = NormalizedTable(
-                            locator={"page": page_idx, "table_index": t_idx},
-                            rows=cleaned_rows,
-                        )
-                        page_tables.append(table_model)
-
-                tables.extend(page_tables)
-
-                # Extract layout-ordered body segments
-                if pdf_rtl.page_has_rtl(plumber_page):
-                    cells = [cell for table in found_tables for cell in table.cells]
-                    layout_segs = _extract_rtl_page_segments(plumber_page, page_idx, cells)
-                else:
-                    layout_segs = _extract_layout_page_segments(
-                        plumber_page, page_idx, page_table_bboxes
-                    )
-                if layout_segs:
-                    segments.extend(layout_segs)
-                else:
-                    # Fallback to plain extract_text if word extraction was empty
-                    text = _page_text(pypdf_page)
-                    # A page with nothing but tables ends up here too. pypdf may give the
-                    # letters of right-to-left cells backwards, and the cells are stored already.
-                    if text and not (page_tables and pdf_rtl.has_rtl(text)):
-                        segments.append(
-                            NormalizedSegment(
-                                locator={"page": page_idx},
-                                text=text,
-                            )
-                        )
-            else:
-                # Fallback path when pdfplumber is unavailable
+            laid_out = False
+            if page_idx <= len(plumber_pages):
+                plumber_page = plumber_pages[page_idx - 1]
+                try:
+                    read = _read_laid_out_page(plumber_page, page_idx, pypdf_page)
+                    if read is not None:
+                        segments.extend(read[0])
+                        tables.extend(read[1])
+                        laid_out = True
+                except Exception:
+                    # One damaged page must not cost the whole file. Nothing of it is stored yet.
+                    laid_out = False
+                finally:
+                    # pdfplumber keeps every character, line and layout object of a page for as
+                    # long as the document is open, so a long text-heavy PDF held all of its pages
+                    # at once (2.9 GB for a 12 MB file). Everything needed has been read.
+                    with contextlib.suppress(Exception):
+                        plumber_page.close()
+            if not laid_out:
                 text = _page_text(pypdf_page)
                 if text:
-                    segments.append(
-                        NormalizedSegment(
-                            locator={"page": page_idx},
-                            text=text,
-                        )
-                    )
-
-            if plumber_page is not None:
-                # pdfplumber keeps every character, line and layout object of a page for as long
-                # as the document is open, so a long text-heavy PDF held all of its pages at once
-                # (2.9 GB for a 12 MB file). Everything this page needed has been read.
-                plumber_page.close()
+                    simple_pages.append(page_idx)
+                    segments.append(NormalizedSegment(locator={"page": page_idx}, text=text))
     finally:
         if plumber_doc is not None:
             with contextlib.suppress(Exception):
@@ -470,6 +546,8 @@ def normalize_pdf(
         "pages": page_count,
         "tables": len(tables),
     }
+    if simple_pages and pdfplumber is not None:
+        metadata["pages_read_without_layout"] = simple_pages
     if attachment_names:
         metadata["attachments"] = attachment_names
     if is_encrypted:

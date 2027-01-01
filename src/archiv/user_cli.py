@@ -843,7 +843,7 @@ def register_user_commands(app: typer.Typer) -> tuple[Callable[..., None], ...]:
         """Find exact text and show readable, independently validated citations."""
 
         try:
-            results = search_documents(query, home=home, limit=limit)
+            results = search_documents(query, home=home, limit=limit, across_lines=True)
             total = count_matches(query, home=home) if len(results) == limit else len(results)
         except (OSError, RuntimeError, ValueError) as error:
             typer.echo(f"find failed: {type(error).__name__}: {error}", err=True)
