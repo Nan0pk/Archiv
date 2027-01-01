@@ -201,7 +201,7 @@ class RetrievalDiagnostics(StrictModel):
     """Versioned local diagnostics for one natural-language retrieval decision."""
 
     schema_version: str = "1"
-    strategy_version: str = "deterministic-literal-expansion-v2"
+    strategy_version: str = "deterministic-literal-expansion-v3"
     original_objective: str
     derived_terms: list[str] = Field(default_factory=lambda: list[str]())
     triggered_concepts: list[str] = Field(default_factory=lambda: list[str]())

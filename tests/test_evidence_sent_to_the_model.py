@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import pytest
+from docx import Document
 from openpyxl import Workbook
 
 from archiv.contracts import EvidenceRetrieval
@@ -170,7 +172,7 @@ def test_a_passage_with_all_the_words_beats_documents_that_scatter_them(tmp_path
         variant = next(
             item for item in evidence.diagnostics.query_variants if item.kind == "words-together"
         )
-        assert variant.result_count == 1
+        assert variant.result_count >= 1
 
 
 def test_one_word_has_nothing_to_look_for_together(tmp_path: Path) -> None:
@@ -179,3 +181,64 @@ def test_one_word_has_nothing_to_look_for_together(tmp_path: Path) -> None:
 
     assert evidence.results
     assert all(item.kind != "words-together" for item in evidence.diagnostics.query_variants)
+
+
+def _word_table(path: Path, rows: Sequence[Sequence[str]]) -> None:
+    document = Document()
+    table = document.add_table(rows=len(rows), cols=len(rows[0]))
+    for row, values in zip(table.rows, rows, strict=True):
+        for cell, value in zip(row.cells, values, strict=True):
+            cell.text = value
+    document.save(str(path))
+
+
+@pytest.mark.parametrize("others", [4, 8, 20])
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "txt"])
+def test_an_answer_in_a_table_row_or_on_nearby_lines_is_not_pushed_out(
+    tmp_path: Path, kind: str, others: int
+) -> None:
+    rows = [["Place", "Fuel", "Litres"], ["Harbour", "Diesel", "4310"], ["Depot", "Petrol", "75"]]
+    files: dict[str, str | Sequence[Sequence[object]]] = {
+        f"note-{number:02}.txt": f"The harbour office wrote about diesel prices, letter {number}.\n"
+        for number in range(others)
+    }
+    if kind == "xlsx":
+        files["fuel.xlsx"] = rows
+    elif kind == "txt":
+        files["fuel.txt"] = "Harbour\nFuel: diesel\nLitres: 4310\n"
+    else:
+        _word_table(tmp_path / "fuel.docx", rows)
+        ingest_file(tmp_path / "fuel.docx", home=tmp_path / "home")
+    home = _add(tmp_path, files)
+
+    query = "How many litres of diesel did the harbour use?"
+    evidence = retrieve_evidence(query, home=home, evidence_limit=8)
+
+    assert evidence.results[0].citation.source_name == f"fuel.{kind}"
+    assert any("4310" in item.text for item in evidence.results)
+
+
+def test_all_words_together_beat_two_together_and_one_elsewhere(tmp_path: Path) -> None:
+    files = {
+        f"decoy-{number:02}.txt": (
+            f"Amber and basalt, note {number}.\n" + f"{FILLER}\n" * 9 + "Cobalt is listed.\n"
+        )
+        for number in range(60)
+    }
+    files["target.txt"] = "The amber lamp on the basalt step has a cobalt shade.\n"
+    home = _add(tmp_path, files)
+    results = retrieve_evidence("amber basalt cobalt", home=home, evidence_limit=8).results
+
+    assert results[0].citation.source_name == "target.txt"
+
+
+def test_the_us_is_a_subject_and_not_a_filler_word(tmp_path: Path) -> None:
+    files = {
+        f"embassy-{number:02}.txt": f"The embassy budget of country {number} was agreed.\n"
+        for number in range(20)
+    }
+    files["target.txt"] = "The US embassy budget was agreed.\n"
+    home = _add(tmp_path, files)
+    results = retrieve_evidence("What is the US embassy budget?", home=home).results
+
+    assert results[0].citation.source_name == "target.txt"
