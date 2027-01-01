@@ -97,8 +97,9 @@ def read_in_worker(
                 f"XLSX worker terminated by signal {-completed.returncode}"
             )
         if completed.returncode != 0:
-            diagnostic.seek(0)
-            detail = diagnostic.read(500).decode("utf-8", errors="replace")
+            # The reason is the last line of the trace, so keep the end, not the start.
+            diagnostic.seek(max(0, diagnostic.seek(0, os.SEEK_END) - 500))
+            detail = diagnostic.read().decode("utf-8", errors="replace")
             if "EFBIG" in detail or "File too large" in detail or "file size limit" in detail:
                 # A POSIX child that writes past RLIMIT_FSIZE may die by SIGXFSZ or
                 # raise OSError(EFBIG); Python then exits 120 while flushing stdout.
