@@ -32,7 +32,7 @@ Natural-language retrieval remains deterministic and local:
 3. add fixed concept queries only when the objective contains recognized triggers;
 4. run each variant through the existing validated FTS search primitive;
 5. look for places that hold at least two of the meaningful terms: one passage, one table row,
-   or a few neighbouring lines. Each further term held there counts for more than a term found
+   or a few neighbouring lines (each under 400 bytes). Each further term held there counts for more than a term found
    on its own, so a document that holds the terms together normally ranks above one that has
    the same terms in unrelated places;
 6. merge candidates by immutable object SHA-256;

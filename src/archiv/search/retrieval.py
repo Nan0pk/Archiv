@@ -19,6 +19,7 @@ from archiv.contracts import (
 )
 from archiv.search.cells import cell_position
 from archiv.search.evidence import (
+    LONG_PASSAGE_BYTES,
     NEARBY_LINES,
     PLACES_PER_DOCUMENT,
     result_from_row,
@@ -344,7 +345,7 @@ def _words_together(
     document. Without this one, a document with the words in unrelated places scores as well as
     one that holds them together, and a passage is missed when each of its words is common
     enough to fill its own search with other passages. A place is one passage, one table row
-    (each of its cells is a passage of its own) or a few neighbouring lines.
+    (each of its cells is a passage of its own) or a few short neighbouring lines.
     """
 
     if len(terms) < 2:
@@ -365,9 +366,10 @@ def _words_together(
         document_of: dict[int, str] = {}
         table_rows: dict[tuple[str, str], list[int]] = {}
         lines: list[tuple[str, int, int]] = []
-        for rowid, object_sha256, index, kind, locator_json in connection.execute(
+        for rowid, object_sha256, index, kind, locator_json, size in connection.execute(
             """
-            SELECT s.rowid, s.object_sha256, s.segment_index, s.kind, s.locator_json
+            SELECT s.rowid, s.object_sha256, s.segment_index, s.kind, s.locator_json,
+                length(CAST(s.text AS BLOB))
             FROM segments_fts JOIN segments AS s ON s.rowid = segments_fts.rowid
             WHERE segments_fts MATCH ?
             """,
@@ -376,10 +378,10 @@ def _words_together(
             places[(rowid,)] = held[rowid]
             document_of[rowid] = object_sha256
             row = _table_row(locator_json, kind)
-            if row is None:
-                lines.append((object_sha256, index, rowid))
-            else:
+            if row is not None:
                 table_rows.setdefault((object_sha256, row), []).append(rowid)
+            elif size < LONG_PASSAGE_BYTES:  # a longer one, such as a whole page, stands alone
+                lines.append((object_sha256, index, rowid))
         in_rows = [tuple(members) for members in table_rows.values() if len(members) > 1]
         lines.sort()
         in_lines: list[tuple[int, ...]] = []

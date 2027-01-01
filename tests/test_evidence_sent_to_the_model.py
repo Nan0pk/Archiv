@@ -242,3 +242,35 @@ def test_the_us_is_a_subject_and_not_a_filler_word(tmp_path: Path) -> None:
     results = retrieve_evidence("What is the US embassy budget?", home=home).results
 
     assert results[0].citation.source_name == "target.txt"
+
+
+@pytest.mark.parametrize("others", [4, 8, 20])
+@pytest.mark.parametrize(("kind", "fillers"), [("docx", 26), ("txt", 40)])
+def test_long_paragraphs_and_pages_are_not_neighbouring_lines(
+    tmp_path: Path, kind: str, fillers: int, others: int
+) -> None:
+    def write(name: str, passages: Sequence[str]) -> None:
+        path = tmp_path / f"{name}.{kind}"
+        if kind == "txt":  # one passage per line, here as long as a page
+            path.write_text("\n".join(passages), encoding="utf-8")
+        else:
+            document = Document()
+            for passage in passages:
+                document.add_paragraph(passage)
+            document.save(str(path))
+        ingest_file(path, home=tmp_path / "home")
+
+    for number in range(others):
+        write(
+            f"other-{number:02}",
+            [
+                f"{FILLER * fillers}Something about the {word} came up in meeting {number}."
+                for word in ("rental", "price", "harbour", "warehouse")
+            ],
+        )
+    write("target", ["Harbour warehouse: the rental was 4310 per month."])
+    home = _add(tmp_path, {})
+    query = "What was the rental price of the harbour warehouse?"
+    results = retrieve_evidence(query, home=home, evidence_limit=8).results
+
+    assert results[0].citation.source_name == f"target.{kind}"
