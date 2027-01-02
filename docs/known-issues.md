@@ -838,6 +838,11 @@ Every file of the 1,136 that is read without the add-on is read with it.
   full-width line between, a single row with a longer label, or a value in words, can still be
   stored apart. In two columns of text, a paragraph whose short last line is mostly digits can still be
   joined to the line beside it.
+- A form with long labels and long answers, without lines around them, can be read as two columns:
+  all the labels first and then all the answers, so an answer is stored apart from its label. Two
+  such rows are enough when they are at least half of the rows that stand together, and eight are
+  enough however many short rows stand with them. Short answers in words among them are then
+  stored apart too. Check an answer from such a form against the PDF.
 - The 95% check trusts `pypdf`. Where `pypdf` itself reads a page badly, the page is stored whole
   although line by line would be better. A heading with spaced-out letters can have the same effect;
   its page is then cited as a whole.
